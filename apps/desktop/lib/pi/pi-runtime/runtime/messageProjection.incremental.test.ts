@@ -384,6 +384,48 @@ describe("增量投影：与全量投影对拍", () => {
     expect(previous).toEqual(projectPiThreadMessages(transcript.input()));
   });
 
+  it("验收分隔线夹在工具调用与 toolResult 之间：结果后到仍能配对（不被分段缓存漏掉）", () => {
+    const transcript = new Transcript();
+    transcript.appendUser("开始");
+    const m = transcript.startAssistant();
+    transcript.endToolCall(m, toolCall("c1", "goal_complete", { goal_id: "g1" }));
+    transcript.endRun();
+    // 验收行先于 toolResult 落盘（时间线行在工具执行内部同步追加，工具结果队列
+    // 稍后才落盘）：分隔线把 assistant 组提前 flush，组不再是收尾段。
+    const gv = {
+      role: "goalVerification",
+      goalId: "g1",
+      iteration: 1,
+      status: "notSatisfied",
+      passed: false,
+      reason: "继续",
+      timestamp: 99,
+      __seq: 99,
+    } as unknown as PiAgentMessage;
+    transcript.messages = [...transcript.messages, gv];
+
+    const cache = createPiProjectionCache();
+    let previous = projectPiThreadMessagesShared(transcript.input(), [], cache);
+    expect(previous).toEqual(projectPiThreadMessages(transcript.input()));
+    expect(previous).toHaveLength(3);
+
+    transcript.appendToolResult("c1", "完成结果");
+    previous = projectPiThreadMessagesShared(
+      transcript.input(),
+      previous,
+      cache,
+    );
+    expect(previous).toEqual(projectPiThreadMessages(transcript.input()));
+    const assistantMsg = previous[1] as {
+      content: readonly { type?: string; toolCallId?: string; result?: unknown }[];
+    };
+    const call = assistantMsg.content.find(
+      (p) => p.type === "tool-call" && p.toolCallId === "c1",
+    );
+    expect(call).toBeTruthy();
+    expect(call?.result).toBeTruthy();
+  });
+
   it("隐藏的 custom 行与自动续跑哨兵行：跳过但不破坏分段边界", () => {
     let m!: PiAssistantMessage;
     walk([

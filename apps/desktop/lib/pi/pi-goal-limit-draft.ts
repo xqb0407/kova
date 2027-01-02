@@ -246,6 +246,25 @@ export function useGoalDurationDraft(threadId: string | undefined): number {
   );
 }
 
+/**
+ * 丢掉本次运行里对轮数/时长上限的显式覆盖（回到「读会话偏好」）。
+ *
+ * 用户在目标进行中用 TurnReadout/TimeReadout 改了上限：sidecar 会把这个值写回
+ * 会话偏好列，但覆盖层里若还压着建目标前填的旧显式值（如草稿期填的 14），
+ * 下一条目标仍会优先用它，把刚改的新上限悄悄盖掉。成功修改后调这里，让显示
+ * 与后续发送都改读会话偏好（refreshSessionPrefs 已先落好新值）。
+ */
+export function forgetGoalLimitOverrides(threadId: string): void {
+  const keys = [piStoreKeyForThread(threadId)];
+  const draft = localThreadIdForSession(threadId);
+  if (draft) keys.push(draft);
+  for (const key of keys) {
+    overrides.delete(key);
+    durationOverrides.delete(key);
+  }
+  emit();
+}
+
 /** 测试缝 */
 export function resetGoalTurnDraftForTest(): void {
   overrides.clear();

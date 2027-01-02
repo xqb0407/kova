@@ -31,7 +31,7 @@ import {
   createRepetitionLoopDetector,
   REPETITION_LOOP_MAX_RESENDS,
 } from "../agent/repetition-loop";
-import { continueGoalTurn } from "../goal/goal";
+import { continueGoalTurn, pauseGoalOnTurnError } from "../goal/goal";
 import { captureBrowserTurnShot } from "./turn-shot-capture";
 import { streamStdoutFrame, writeStdoutLine } from "./stdout-writer";
 import type { Running, UIMessageChunk } from "../types";
@@ -496,6 +496,12 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
       // goal 续跑、长度续跑与能力收尾钩子（partial 已丢弃，不是有效完成轮）
       if (run.repetitionLoopYield) {
         run.repetitionLoopYield = false;
+        // 没有重发可接替（重发预算耗尽 / 让位排队消息）时这轮不会再有 turn_end 续跑：
+        // 目标若仍是 active 就会永远显示「进行中」而没有任何东西驱动它。收口成 paused
+        // （commitGoal 同时清掉上一轮排队的续跑注入）；有重发时等重发轮自己走续跑判定。
+        if (!run.streamRetryPending) {
+          pauseGoalOnTurnError(run, "model turn ended with repetition loop");
+        }
         break;
       }
       // 能力收尾钩子：只观察/至多注入一条提醒，失败由 helper 吞掉；
@@ -687,6 +693,9 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
         "event",
         `${contReason}-interrupted turn: injecting auto-continue #${run.lengthContinues}`,
       );
+      // 与目标续跑同款：followUp 队列只在自然收尾时排空，不能按轮堆积旧续跑
+      // （steering/排队让位可能让上一条留在队列里，之后被回放成多余续跑）
+      run.agent.clearFollowUpQueue?.();
       run.agent.followUp(
         makeAutoContinueMessage(run.lengthContinues, contReason, []),
       );

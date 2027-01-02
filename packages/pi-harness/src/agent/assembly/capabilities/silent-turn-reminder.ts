@@ -21,7 +21,7 @@ const DEFAULT_THRESHOLD = 5;
 const PLACEHOLDER_TEXTS: ReadonlySet<string> = new Set(["(no content)", "No response requested."]);
 
 const REMINDER_TEXT =
-  "The user hasn't heard from you in a while. As you continue, keep them updated when there's something to tell — a finding, a change of plan.";
+  "The user hasn't heard from you in a while. As you continue, keep them updated when there's something to tell — a finding, a change of plan. Include it together with your next tool call rather than ending the turn only to report status.";
 
 function isVisibleText(text: string | undefined): boolean {
   const trimmed = (text ?? "").trim();

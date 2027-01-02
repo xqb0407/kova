@@ -8,14 +8,26 @@ import { Input } from "@/components/ui/input";
 import { isDesktop } from "@/lib/desktop-env";
 import { copyText, encodePairPayload, type PairPayload } from "@/lib/remote";
 import { QRCodeSVG } from "qrcode.react";
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, RefreshCwIcon } from "lucide-react";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CopyIcon,
+  Loader2Icon,
+  RefreshCwIcon,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Segmented } from "@/components/custom-ui/segmented";
 import { useT } from "@/lib/i18n";
 import InputCopy from "@/components/ui/input-copy";
 
 type RemoteStatus = {
   running: boolean;
   port: number | null;
+  /** 持久化的端口模式：fixed = 固定端口，random = 每次开启由系统随机分配 */
+  portMode: "fixed" | "random";
+  /** 持久化的固定端口号（随机模式下保留，切回固定端口时回填） */
+  fixedPort: number;
   code: string | null;
   connections: number;
   /** 绑定模式：true = 局域网可达（0.0.0.0），false = 仅本机（127.0.0.1） */
@@ -115,11 +127,18 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
   /** 命名隧道表单草稿 */
   const [hostnameDraft, setHostnameDraft] = useState("");
   const [tokenDraft, setTokenDraft] = useState("");
+  /** 端口配置草稿：模式可先在本地点选（选固定端口后手动输号再应用），输入框与就地错误 */
+  const [portModeDraft, setPortModeDraft] = useState<"fixed" | "random">("random");
+  const [portDraft, setPortDraft] = useState("8787");
+  const [portBusy, setPortBusy] = useState(false);
+  const [portError, setPortError] = useState<string | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
   const [namedSavedTip, setNamedSavedTip] = useState(false);
   /** 公网访问区块的就地错误提示（显示在卡片内部，而不是页面底部看不见的位置） */
   const [tunnelError, setTunnelError] = useState<string | null>(null);
   const tunnelMode: "quick" | "named" = tunnel?.mode === "named" ? "named" : "quick";
+  /** 网关相关操作（启停/绑定/端口/撤销）任一进行中都锁住网关区控件，避免并发重启 */
+  const gatewayBusy = busy || portBusy;
 
   /** 隧道处于活动态（启动中/运行中）：轮询开关与按钮文案共用 */
   const tunnelActive =
@@ -133,6 +152,14 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
   useEffect(() => {
     setHostnameDraft(tunnel?.namedHostname ?? "");
   }, [tunnel?.namedHostname]);
+  // 后端持久化的固定端口变化时同步进输入框（首屏水合 / 应用成功后）
+  useEffect(() => {
+    if (status?.fixedPort != null) setPortDraft(String(status.fixedPort));
+  }, [status?.fixedPort]);
+  // 后端持久化的端口模式变化时同步到分段控件（首屏水合 / 应用成功后）
+  useEffect(() => {
+    if (status?.portMode) setPortModeDraft(status.portMode);
+  }, [status?.portMode]);
   /** cloudflared 下载进度（事件驱动；一次性动作，不进 /status 轮询） */
   const [download, setDownload] = useState<TunnelDownload | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
@@ -225,6 +252,69 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
       setBusy(false);
     }
   }, []);
+
+  /** 校验固定端口输入：1–65535 的十进制整数（拒绝负数/小数/字母/空值） */
+  const parsePortDraft = useCallback((): number | null => {
+    const raw = portDraft.trim();
+    const n = Number(raw);
+    if (!/^\d+$/.test(raw) || n < 1 || n > 65535) {
+      setPortError(t("remote.settings.portInvalid"));
+      return null;
+    }
+    return n;
+  }, [portDraft, t]);
+
+  /** 保存/应用端口配置：未开启时只保存；运行中应用到新端口会重启网关（配对码重置） */
+  const applyPortConfig = useCallback(
+    async (mode: "fixed" | "random", port?: number) => {
+      if (busy || portBusy) return;
+      setPortBusy(true);
+      setPortError(null);
+      try {
+        setStatus(
+          await invoke<RemoteStatus>("pi_remote_set_port_config", {
+            mode,
+            ...(port != null ? { port } : {}),
+          }),
+        );
+      } catch (err) {
+        setPortError(err instanceof Error ? err.message : String(err));
+        // 切「随机端口」失败（如网关重启异常）：回到后端真实模式，避免分段器停在一个没有「应用」按钮可重试的假状态
+        if (mode === "random") setPortModeDraft(status?.portMode ?? "random");
+      } finally {
+        setPortBusy(false);
+      }
+    },
+    [busy, portBusy, status?.portMode],
+  );
+
+  /** 切换端口模式：选「随机端口」立即保存并应用；选「固定端口」只展开输入框，等手动输号后点应用 */
+  const switchPortMode = useCallback(
+    (mode: "fixed" | "random") => {
+      if (busy || portBusy) return;
+      setPortModeDraft(mode);
+      setPortError(null);
+      if (mode === "fixed") {
+        // 从随机切到固定：回填上一次保存的固定端口，不自动提交（可能被占用或需要改成别的端口）
+        if ((status?.portMode ?? "random") !== "fixed") {
+          setPortDraft(String(status?.fixedPort ?? 8787));
+        }
+        return;
+      }
+      // 切回随机：若后端本来就是随机（只是本地展开过固定端口输入），只收起输入框
+      if ((status?.portMode ?? "random") === "random") return;
+      void applyPortConfig("random");
+    },
+    [busy, portBusy, status?.portMode, status?.fixedPort, applyPortConfig],
+  );
+
+  /** 应用固定端口（输入框「应用」/ 回车） */
+  const applyFixedPort = useCallback(() => {
+    if (busy || portBusy) return;
+    const port = parsePortDraft();
+    if (port === null) return;
+    void applyPortConfig("fixed", port);
+  }, [busy, portBusy, parsePortDraft, applyPortConfig]);
 
   /** 撤销全部已配对设备：删除长效 token 并踢掉所有在连（需重新扫码配对） */
   const revokeAll = useCallback(async () => {
@@ -443,6 +533,17 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
   }
 
   const running = status?.running ?? false;
+  const trimmedPortDraft = portDraft.trim();
+  const portDraftNumber = Number(trimmedPortDraft);
+  const portDraftValid =
+    /^\d+$/.test(trimmedPortDraft) &&
+    portDraftNumber >= 1 &&
+    portDraftNumber <= 65535;
+  const portDraftError =
+    trimmedPortDraft !== "" && !portDraftValid
+      ? t("remote.settings.portInvalid")
+      : null;
+  const shownPortError = portDraftError ?? portError;
   /** 地址列表：隧道在线时公网地址排在最前（能连的场景优先展示） */
   const httpAddrs = [tunnelUrl, ...(status?.httpAddresses ?? [])].filter(
     (a): a is string => Boolean(a),
@@ -490,7 +591,7 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
             <Button
               size="sm"
               variant={running ? "outline" : "default"}
-              disabled={busy}
+              disabled={gatewayBusy}
               onClick={() => void toggle()}
             >
               {running ? t("common.action.disable") : t("common.action.enable")}
@@ -513,6 +614,115 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
               tone={running ? "on" : "off"}
               label={running ? t("remote.settings.statusRunning") : t("remote.settings.statusClosed")}
             />
+          </Card>
+          {/* 监听端口配置：固定端口 / 随机端口（各数据目录独立保存） */}
+          <Card className="flex flex-col gap-2.5 px-4 py-3.5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium">{t("remote.settings.portLabel")}</div>
+                <div
+                  id="remote-gateway-port-desc"
+                  className="text-muted-foreground text-ui leading-5 text-pretty"
+                >
+                  {t("remote.settings.portDesc")}
+                </div>
+              </div>
+              <Segmented
+                value={portModeDraft}
+                options={[
+                  { value: "fixed", label: t("remote.settings.portModeFixed") },
+                  { value: "random", label: t("remote.settings.portModeRandom") },
+                ]}
+                onChange={switchPortMode}
+                ariaLabel={t("remote.settings.portLabel")}
+                describedBy="remote-gateway-port-desc"
+                disabled={gatewayBusy || !status}
+              />
+            </div>
+            {portModeDraft === "fixed" ? (
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="remote-gateway-port"
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="8787"
+                    value={portDraft}
+                    aria-label={t("remote.settings.portLabel")}
+                    aria-invalid={shownPortError ? true : undefined}
+                    aria-describedby={
+                      shownPortError
+                        ? "remote-gateway-port-error"
+                        : "remote-gateway-port-desc"
+                    }
+                    onChange={(e) => {
+                      setPortDraft(e.target.value);
+                      setPortError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
+                      if (e.key === "Enter") applyFixedPort();
+                    }}
+                    className="bg-background h-8 w-24 text-sm tabular-nums"
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    aria-busy={portBusy || undefined}
+                    disabled={
+                      gatewayBusy ||
+                      !status ||
+                      !portDraftValid ||
+                      (status.portMode === "fixed" &&
+                        portDraft.trim() === String(status.fixedPort))
+                    }
+                    onClick={() => applyFixedPort()}
+                  >
+                    {portBusy ? (
+                      <Loader2Icon className="size-3.5 animate-spin" />
+                    ) : null}
+                    {t("remote.settings.portApply")}
+                  </Button>
+                </div>
+                {shownPortError ? (
+                  <p
+                    id="remote-gateway-port-error"
+                    role="alert"
+                    className="text-destructive text-ui leading-5 text-pretty"
+                  >
+                    {shownPortError}
+                  </p>
+                ) : null}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1">
+                <p className="text-muted-foreground text-ui leading-5 text-pretty">
+                  {t("remote.settings.portRandomHint")}
+                </p>
+                {portError ? (
+                  <p
+                    id="remote-gateway-port-error"
+                    role="alert"
+                    className="text-destructive text-ui leading-5 text-pretty"
+                  >
+                    {portError}
+                  </p>
+                ) : null}
+              </div>
+            )}
+            <div className="flex flex-col gap-1">
+              <p className="text-muted-foreground text-ui leading-5 text-pretty">
+                {t("remote.settings.portRestartHint")}
+              </p>
+              {tunnelActive ? (
+                <p className="text-muted-foreground text-ui leading-5 text-pretty">
+                  {t("remote.settings.portTunnelHint")}
+                </p>
+              ) : null}
+            </div>
           </Card>
         </section>
 
@@ -893,7 +1103,7 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={busy}
+                  disabled={gatewayBusy}
                   onClick={() => void refreshCode()}
                 >
                   <RefreshCwIcon className="size-4" />
@@ -937,7 +1147,7 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
                   </div>
                   <Switch
                     checked={status?.lan ?? false}
-                    disabled={busy}
+                    disabled={gatewayBusy}
                     onCheckedChange={(v) => void applyLan(v)}
                   />
                 </div>
@@ -951,7 +1161,7 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={busy}
+                    disabled={gatewayBusy}
                     onClick={() => void revokeAll()}
                   >
                     {t("remote.settings.revokeButton")}

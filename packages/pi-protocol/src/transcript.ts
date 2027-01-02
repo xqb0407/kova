@@ -301,6 +301,44 @@ export function isSubagentAlertMessage(msg: unknown): boolean {
   return isSubagentAlertText(text);
 }
 
+/* ---------------------- 隐藏注入 user 消息统一门禁 ---------------------- */
+
+/**
+ * 展示侧统一门禁：这些 user 行是系统写给模型的注入（续跑/提醒/报告），不是
+ * 用户说过的话。模型上下文照常保留，UI 各路径一律隐藏——不出用户气泡、不进
+ * 搜索索引/标题/轮锚点。
+ *
+ * 为什么必须单源：每个哨兵各自成段，调用点手抄并集时漏一项就是一次气泡泄漏。
+ * goal 续跑正是这样漏的：契约层早有 isGoalInternalMessage，桌面投影层却只枚举
+ * 了 auto-continue / 能力提醒 / 子代理报告 / 停滞提醒，`<goal_objective>` 整段
+ * 落进用户气泡。新增同类哨兵只改这里，调用点不要再写并集。
+ */
+export function isHiddenInjectedUserText(text: string): boolean {
+  return (
+    isAutoContinueText(text) ||
+    isGoalInternalText(text) ||
+    isCapabilityReminderText(text) ||
+    isInternalAgentReportText(text) ||
+    isSubagentAlertText(text)
+  );
+}
+
+/** user 消息版统一门禁——判定口径同 isSubagentAlertMessage */
+export function isHiddenInjectedUserMessage(msg: unknown): boolean {
+  const m = msg as { role?: string; content?: unknown } | undefined;
+  if (!m || m.role !== "user") return false;
+  const text =
+    typeof m.content === "string"
+      ? m.content
+      : Array.isArray(m.content)
+        ? (m.content as { type?: string; text?: string }[])
+            .filter((c) => c?.type === "text")
+            .map((c) => c.text ?? "")
+            .join("")
+        : "";
+  return isHiddenInjectedUserText(text);
+}
+
 /* ---------------------- IM 群聊发言人哨兵 ---------------------- */
 
 /**

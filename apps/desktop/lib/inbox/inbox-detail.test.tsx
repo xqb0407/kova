@@ -102,6 +102,44 @@ describe("Inbox 目标详情：待确认验收标准", () => {
     expect(html).not.toContain("确认并开始");
   });
 
+  test("已暂停但保留 proposed 标准的目标不渲染「确认并开始」（避免点了不开始）", () => {
+    const pausedDetail = {
+      kind: "goal",
+      goal: {
+        goal: {
+          ...(detail as unknown as { goal: { goal: Record<string, unknown> } }).goal.goal,
+          status: "paused",
+          statusLine: "已暂停 · 第 1/300 轮 · 1k token",
+          pauseReason: "user left goal mode while the goal was running",
+        },
+      },
+    } as unknown as InboxDetailData;
+    const pausedItem = {
+      ...item,
+      title: "目标已暂停",
+      actions: ["open", "resume", "mark_read"],
+    } as unknown as InboxItem;
+    const html = renderToStaticMarkup(
+      <InboxDetailPanel
+        item={pausedItem}
+        detail={pausedDetail}
+        loading={false}
+        error={null}
+        embedded
+        hideFooter
+        onAction={async () => {}}
+        onOpenSession={() => {}}
+        onArchive={() => {}}
+        onMarkUnread={() => {}}
+        onRequestDelete={() => {}}
+      />,
+    );
+    expect(html).not.toContain("验收标准（待你确认）");
+    expect(html).not.toContain("确认并开始");
+    // 暂停条目仍要能看状态与原因
+    expect(html).toContain("已暂停");
+  });
+
   test("不传 embedded 时按阅读窗渲染，不依赖 Dialog 上下文", () => {
     const html = renderToStaticMarkup(
       <InboxDetailPanel

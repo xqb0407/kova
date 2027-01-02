@@ -53,6 +53,7 @@ import {
   checkpointEntryKey,
   checkpointHasSessionEdits,
   checkpointScopePaths,
+  isAnchorlessCheckpointEntry,
   markRunCheckpointRewound,
   useRunCheckpoints,
   type CheckpointEntry,
@@ -717,7 +718,12 @@ export const MessageCheckpoint: FC = () => {
   );
 };
 
-/** 兜底尾：锚点未知的条目（刷新重挂后补结算等）渲染在消息列表末尾 */
+/** 兜底尾：锚点未知的条目（刷新重挂后补结算等）渲染在消息列表末尾。
+ *  注意排除「有 anchorMessageId 的条目」：settle 走轻量 meta 路径时
+ *  anchorIndex 恒为 null、身份全靠稳定消息 id（pi-msg:<seq>），它们由
+ *  MessageCheckpoint 按 id 精确挂到对应轮——只按 anchorIndex === null 判断
+ *  会把所有现代条目都当成孤儿再渲染一遍：同一张卡在消息下方重复出现，
+ *  旧轮次的卡也全堆到列表末尾。 */
 export const CheckpointTail: FC = () => {
   // 会话键归一：mainThreadId 对新建线程是草稿 id，检查点条目按 sessionId 记账
   const threadId = useMainSessionId();
@@ -727,7 +733,7 @@ export const CheckpointTail: FC = () => {
   const isRunning = useAuiState((s) => s.thread.isRunning);
   if (!threadId || isRunning) return null;
   const orphans = entries.filter(
-    (e) => e.anchorIndex === null && checkpointHasSessionEdits(e),
+    (e) => isAnchorlessCheckpointEntry(e) && checkpointHasSessionEdits(e),
   );
   if (orphans.length === 0) return null;
   return (

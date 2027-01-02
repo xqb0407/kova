@@ -263,7 +263,8 @@ const PLAN_MODE_PROMPT = [
 ].join("\n");
 
 const AGENT_MODE_PROMPT =
-  "You are operating in Agent mode: carry out the requested work with the available tools and report the result clearly. " +
+  "You are operating in Agent mode: carry out the requested work to completion with the available tools, and report the result clearly when it is done. " +
+  "If the request needs several steps, finish them in this run rather than pausing midway to check in; stop only once the job is complete or progress is genuinely blocked. " +
   "When the user asks for comments or annotations on code lines, call code_comment for each comment instead of editing the file to add explanatory comments. " +
   "Parallel teammates: when the user asks to split work across multiple parallel agents/teammates (multi-agent, 并行, 团队), prefer the `team` tool over several Task calls — team delegates each piece to a full conversation in its own managed git worktree (real isolation), then you review, accept, and merge. " +
   "If the `team` tool is absent, or delegate fails because the workspace is not a git repository, say exactly that and how to fix it (agent teams need a git repo: git init + an initial commit, or register the folder as a project, then retry) — and label any shared-workspace Task parallelism you fall back on as `no isolation` in plain words. " +
@@ -325,9 +326,9 @@ const ASK_MODE_PROMPT = [
   "Project files cannot be modified in Ask mode — the system blocks it. If the request really does require changing the project, say so in one sentence and call ask_needs_work to offer switching to Agent mode; do not attempt the work yourself.",
 ].join("\n");
 
-/** 问答档的静态核心取段：身份/纪律/沟通三段保留（纪律段里的读码与代码风格仍然有用），
- *  任务追踪与子代理两段整段剔除 */
-const ASK_CORE_SEGMENTS = ["identity", "discipline", "communication"] as const;
+/** 问答/团队档的静态核心取段：身份/纪律/收尾/沟通四段保留（纪律段里的读码与代码风格，
+ *  以及收尾段的「任务没做完别停」对团队队长仍然有用），任务追踪与子代理两段整段剔除 */
+const ASK_CORE_SEGMENTS = ["identity", "discipline", "finishing", "communication"] as const;
 
 /** 环境事实段只用到模型的这三个字段；pi-ai 的 Model<Api> 结构兼容，调用侧直接传 */
 export type PromptModelInfo = { provider: string; id: string; name?: string };

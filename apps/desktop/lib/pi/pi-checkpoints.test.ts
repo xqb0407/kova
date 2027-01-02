@@ -5,6 +5,7 @@ import {
   clearRunCheckpoint,
   clearRunCheckpointAtAnchor,
   clearRunCheckpointsForSession,
+  isAnchorlessCheckpointEntry,
   pruneRunCheckpoints,
   pushRunCheckpoint,
   resetRunCheckpointsForTest,
@@ -620,5 +621,32 @@ describe("clearRunCheckpointAtAnchor（重试同轮零改动清旧卡）", () =>
     const list = runCheckpointsForTest("t-anchor-null");
     expect(list).toHaveLength(1);
     expect(list[0]?.anchorIndex).toBeNull();
+  });
+});
+
+
+describe("CheckpointTail 孤儿判定（isAnchorlessCheckpointEntry）", () => {
+  test("anchorIndex=null 但有稳定消息 id 的 v2 条目不算孤儿（不渲染到消息列表末尾）", () => {
+    // settle 轻量 meta 路径：anchorIndex 恒 null，身份靠 pi-msg:<seq>
+    expect(
+      isAnchorlessCheckpointEntry({
+        anchorIndex: null,
+        anchorMessageId: "pi-msg:12",
+      }),
+    ).toBe(false);
+    expect(
+      isAnchorlessCheckpointEntry({
+        anchorIndex: 3,
+        anchorMessageId: "pi-msg:12",
+      }),
+    ).toBe(false);
+    expect(isAnchorlessCheckpointEntry({ anchorIndex: 3 })).toBe(false);
+  });
+
+  test("既无下标又无 id 的才是孤儿", () => {
+    expect(isAnchorlessCheckpointEntry({ anchorIndex: null })).toBe(true);
+    expect(
+      isAnchorlessCheckpointEntry({ anchorIndex: null, anchorMessageId: "" }),
+    ).toBe(true);
   });
 });

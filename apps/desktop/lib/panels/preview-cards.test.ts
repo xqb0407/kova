@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  collectGeneratedImageCandidates,
   collectPreviewCandidates,
   extractFileCitationDirectives,
   finalizePreviewCards,
+  mergePreviewCandidates,
   PREVIEW_CANDIDATE_LIMIT,
   PREVIEW_KIND_LABEL,
   PREVIEW_VISIBLE_LIMIT,
@@ -213,5 +215,61 @@ describe("正文本地文件链接识别", () => {
       open: "system",
     });
     expect(parseLocalFileHref("https://example.com/a.pdf", CWD)).toBeNull();
+  });
+});
+
+describe("生图成图进产物卡（generate_image 落盘）", () => {
+  const imagePart = (path: string, overrides: Record<string, unknown> = {}) => ({
+    type: "data",
+    name: "image",
+    data: {
+      src: "data:image/png;base64,AAA",
+      mimeType: "image/png",
+      bytes: 3,
+      toolCallId: "call-1",
+      toolName: "generate_image",
+      path,
+      ...overrides,
+    },
+  });
+
+  test("按 data-image 的落盘路径出图片卡，相对路径归一", () => {
+    const cards = collectGeneratedImageCandidates(
+      [imagePart("/ws/.kova/imagegen/1700000000-flux.png")],
+      CWD,
+    );
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({
+      kind: "image",
+      absPath: "/ws/.kova/imagegen/1700000000-flux.png",
+      relPath: ".kova/imagegen/1700000000-flux.png",
+      title: "1700000000-flux.png",
+    });
+  });
+
+  test("只认生成工具：read 读图 / 无落盘路径 / 非图片一律不出卡", () => {
+    expect(
+      collectGeneratedImageCandidates(
+        [
+          imagePart("/ws/.kova/imagegen/a.png", { toolName: "read" }),
+          imagePart(""),
+          imagePart("/ws/.kova/imagegen/b.txt"),
+        ],
+        CWD,
+      ),
+    ).toEqual([]);
+  });
+
+  test("合并正文引用时按绝对路径去重，生图卡在前", () => {
+    const image = collectGeneratedImageCandidates(
+      [imagePart("/ws/.kova/imagegen/a.png")],
+      CWD,
+    );
+    const text = collect(".kova/imagegen/a.png 与 out/report.pdf");
+    const merged = mergePreviewCandidates(image, text);
+    expect(merged.map((c) => c.absPath)).toEqual([
+      "/ws/.kova/imagegen/a.png",
+      "/ws/out/report.pdf",
+    ]);
   });
 });

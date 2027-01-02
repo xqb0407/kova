@@ -21,6 +21,8 @@ import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import { t, useT, type TFunc } from "@/lib/i18n";
 import { McpAppDialog } from "./mcp-app-dialog";
+import { ImagePartCard } from "./image-data";
+import { useGroupArrivalAnimation } from "./group-arrival";
 import type { PiImagePartData } from "@/lib/pi/pi-bridge";
 import { openMcpAppPanel } from "@/lib/panels/mcp-app-panel";
 import type { McpAppLaunch } from "@/lib/mcp/mcp";
@@ -310,6 +312,9 @@ export type ToolRowProps = {
   defaultOpen?: boolean;
   /** 展开区内容覆写（edit/write 用 @pierre/diffs 视图替掉原始输出文本） */
   expandedContent?: ReactNode;
+  /** 工作/问答档（compact）也允许展开：生图这类「产出全在展开区里」的行，
+   *  收起来就等于没有结果可看，不能跟着「过程细节进右侧面板」的默认口径走 */
+  alwaysExpandable?: boolean;
   /** 展开内容顶部的命令行（终端用：`$ 完整命令`），与输出共用一个框 */
   expandedHeader?: ReactNode;
   /** 打开右侧面板；有输出时是行尾悬浮小按钮，无输出时整行即此动作 */
@@ -336,6 +341,7 @@ export const ToolRow: FC<ToolRowProps> = ({
   showOutputInCompact = false,
   defaultOpen = false,
   expandedContent,
+  alwaysExpandable = false,
   expandedHeader,
   onOpenPanel,
   showMeta = true,
@@ -343,6 +349,8 @@ export const ToolRow: FC<ToolRowProps> = ({
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const foldRef = useRef<HTMLDivElement>(null);
   const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
+  // 组内新步骤入场动画（展开重挂载的整组行不播，见 group-arrival.ts）
+  const arrive = useGroupArrivalAnimation();
   // 统一由 assistant-message 分发处注入；无 meta 时（独立复用 ToolRow）为 null
   const meta = useToolCallMeta();
   const metaText = toolCallMetaText(meta);
@@ -363,9 +371,12 @@ export const ToolRow: FC<ToolRowProps> = ({
   // 一行
   const liveOutput =
     !compact && running === true && (!!expandedHeader || !!output);
-  // 可展开 = 运行中有实时视口；或结束后有输出/自定义展开区（edit/write 的差异视图）
+  // 可展开 = 运行中有实时视口；或结束后有输出/自定义展开区（edit/write 的差异视图）。
+  // alwaysExpandable：compact 档也放行（生图结果整块都在展开区里）
   const canExpand =
-    liveOutput || hasOutput || (!compact && expandedContent != null);
+    liveOutput ||
+    hasOutput ||
+    ((alwaysExpandable || !compact) && expandedContent != null);
   // 默认不展开：运行中也不自动摊开，输出视口要用户点了才开（2026-12-13 反馈：
   // 终端跑起来就把行撑开，长任务里整页被输出占满）。运行中可展开、点开即实时
   // 跟随最新一行；开合之后由用户接管，运行状态切换不再改动它。
@@ -542,6 +553,7 @@ export const ToolRow: FC<ToolRowProps> = ({
       <Collapsible
         ref={foldRef}
         data-slot="aui_tool-row"
+        data-arrive={arrive ? "true" : undefined}
         className="aui-tool-row min-w-0 text-sm"
         open={open}
         onOpenChange={(v) => {
@@ -559,7 +571,15 @@ export const ToolRow: FC<ToolRowProps> = ({
           {/* 触发器样式对齐 reasoning 的 trigger：灰字 hover 变深、无背景色块、按压微缩放 */}
           <CollapsibleTrigger className="group/trigger text-muted-foreground hover:text-foreground flex min-w-0 flex-1 origin-left cursor-pointer items-center gap-2 py-1.5 text-sm transition-[color,scale] ">
             {content}
-            <ChevronDownIcon className={`mt-0.5 size-4 shrink-0 transition-[transform,opacity] duration-(--animation-duration) ${FOLD_EASE} motion-reduce:transition-none -rotate-90 opacity-0 group-hover/row:opacity-100 group-focus-visible/trigger:opacity-100 group-data-open/trigger:opacity-100 group-data-open/trigger:rotate-0 group-data-panel-open/trigger:rotate-0`} />
+            {/* alwaysExpandable（生图）常显箭头：行上没有任何结果文本，
+                不hover 也要看得出「点开有图」 */}
+            <ChevronDownIcon
+              className={`mt-0.5 size-4 shrink-0 transition-[transform,opacity] duration-(--animation-duration) ${FOLD_EASE} motion-reduce:transition-none -rotate-90 group-data-open/trigger:rotate-0 group-data-panel-open/trigger:rotate-0 ${
+                alwaysExpandable
+                  ? "opacity-60 group-hover/row:opacity-100 group-focus-visible/trigger:opacity-100 group-data-open/trigger:opacity-100"
+                  : "opacity-0 group-hover/row:opacity-100 group-focus-visible/trigger:opacity-100 group-data-open/trigger:opacity-100"
+              }`}
+            />
           </CollapsibleTrigger>
           {metaSlot}
         </div>
@@ -581,6 +601,7 @@ export const ToolRow: FC<ToolRowProps> = ({
   return (
     <div
       data-slot="aui_tool-row"
+      data-arrive={arrive ? "true" : undefined}
       className="aui-tool-row w-fit max-w-full min-w-0 self-start text-sm"
     >
       <div className="group/row flex min-w-0 items-center">
@@ -1867,6 +1888,9 @@ const GenerateImageToolUI: ToolCallMessagePartComponent = ({
     const out: PiImagePartData[] = [];
     for (const p of messageParts) {
       if (p.type !== "data") continue;
+      // 只认 data-image：同一条消息里还有别的 data part，别把形状不匹配的
+      // 数据喂给图片卡片
+      if ((p as { name?: string }).name !== "image") continue;
       const d = p.data as PiImagePartData | undefined;
       if (
         d &&
@@ -1924,16 +1948,23 @@ const GenerateImageToolUI: ToolCallMessagePartComponent = ({
   const hideResultLine =
     !failed && !partialFailure && (hasImagePart || !settled);
   const showErrorText = failed || partialFailure;
-  // 成图统一画在正文下方的生图画廊里（TurnGeneratedImages），工具行不再重复
-  // 渲染图片；失败/部分失败仍把原因文本留在展开区，原因必须看得到。
-  const expandedContent =
-    hasImagePart && showErrorText && output ? (
-      <div className="my-1.5 flex flex-col gap-1.5">
+  // 成图收在本行的展开区里：点「生成图片」行即可看图，与过程折叠同进同出；
+  // 失败/部分失败仍把原因文本附在图片下方，原因必须看得到。
+  // （answer 面正文下方的生图大图已撤——用户要的是「图挂在生图工具下」。）
+  const expandedContent = hasImagePart ? (
+    <div className="my-1.5 flex flex-col gap-1.5">
+      <div className="flex flex-wrap items-start gap-2">
+        {imageParts.map((data, index) => (
+          <ImagePartCard key={`${data.toolCallId ?? "img"}-${index}`} data={data} />
+        ))}
+      </div>
+      {showErrorText && output ? (
         <pre className="bg-background border max-h-40 overflow-auto [scrollbar-gutter:stable] rounded-md px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-destructive">
           {output}
         </pre>
-      </div>
-    ) : undefined;
+      ) : null}
+    </div>
+  ) : undefined;
   return (
     <ToolRow
       label="生成图片"
@@ -1942,6 +1973,8 @@ const GenerateImageToolUI: ToolCallMessagePartComponent = ({
       failed={failed}
       output={hasImagePart ? undefined : output}
       expandedContent={expandedContent}
+      // 工作/问答档默认不展开工具行；生图的结果全在展开区，必须放行
+      alwaysExpandable={hasImagePart}
     />
   );
 };

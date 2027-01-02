@@ -16,6 +16,8 @@ import {
   repairDanglingToolCalls,
   runCompaction,
   sessionCacheMissStats,
+  SUMMARY_RESUME_DIRECTIVE,
+  summaryTextOf,
   type SummarizeFn,
 } from "../../src/agent/context";
 import { EFFECT_FREE_TOOL_NAMES } from "../../src/agent/tool-diagnostics";
@@ -784,6 +786,14 @@ describe("makeMidTurnCompactionHook", () => {
     const ctxMessages = update!.context!.messages as unknown as Message[];
     expect(ctxMessages.length).toBe(1);
     expect(isSummaryMessage(ctxMessages[0] as never)).toBe(true);
+    // 轮中压缩完成后循环会立刻再发请求：摘要消息必须带「从断点继续」指令，
+    // 否则模型容易只复述摘要/问下一步而在压缩点停住
+    const summaryMsg = ctxMessages[0] as never;
+    expect(summaryTextOf(summaryMsg)).toContain("MID-TURN SUMMARY");
+    expect(summaryTextOf(summaryMsg)).not.toContain(SUMMARY_RESUME_DIRECTIVE);
+    expect(
+      (summaryMsg as { content: { text: string }[] }).content[0].text,
+    ).toContain(SUMMARY_RESUME_DIRECTIVE);
     // state 同步重写 + checkpoint 落盘
     expect((run.agent.state.messages as unknown[]).length).toBe(1);
     expect(run.persistedSeq).toBe(1);
@@ -793,6 +803,22 @@ describe("makeMidTurnCompactionHook", () => {
     });
     expect(spy.phases).toEqual(["start", "complete"]);
     expect(spy.outcome).toMatchObject({ ok: true, summarized: true });
+  });
+
+  test("默认摘要消息不带续跑指令；提取摘要兼容带指令的新格式", () => {
+    const plain = makeSummaryMessage("PLAIN") as never;
+    expect((plain as { content: { text: string }[] }).content[0].text).not.toContain(
+      SUMMARY_RESUME_DIRECTIVE,
+    );
+    expect(summaryTextOf(plain)).toBe("PLAIN");
+
+    const resumed = makeSummaryMessage("RESUMED", { resume: true }) as never;
+    expect(summaryTextOf(resumed)).toBe("RESUMED");
+    expect(
+      (resumed as { content: { text: string }[] }).content[0].text.endsWith(
+        SUMMARY_RESUME_DIRECTIVE,
+      ),
+    ).toBe(true);
   });
 
   test("未越线：返回 undefined，零通知零副作用", async () => {

@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 import { useTurnFoldMemory } from "@/lib/panels/fold-expansion-memory";
+import { GroupArrivalContext, type GroupArrivalState } from "./group-arrival";
 
 
 const toolGroupVariants = cva("aui-tool-group-root group/tool-group w-full", {
@@ -115,6 +116,25 @@ function ToolGroupRoot({
     }
   }, [streaming, isControlled, userOpen, allowToggle]);
 
+  // 组内新步骤的入场动画门控（见 group-arrival.ts）：挂载/展开当次提交里的
+  // 行不播 blur-in（整组展开直接就位），提交后复位，后续新追加的行才播。
+  const arrivalGateRef = useRef<GroupArrivalState>({
+    live: live === true,
+    suppress: true,
+  });
+  const prevOpenRef = useRef(isOpen);
+  if (isOpen !== prevOpenRef.current) {
+    prevOpenRef.current = isOpen;
+    arrivalGateRef.current.suppress = isOpen;
+  }
+  if (!isOpen) arrivalGateRef.current.suppress = true;
+  arrivalGateRef.current.live = live === true;
+  useLayoutEffect(() => {
+    // 提交后复位：子行已在这次渲染里决定完了；之后父组件因 children 变化
+    // 重渲时新挂载的行读到 suppress=false，才播入场动画
+    arrivalGateRef.current.suppress = !isOpen;
+  }, [isOpen, live]);
+
   const handleOpenChange = useCallback(
     (open: boolean) => {
       // 高度动画期间吞掉后续开合：两套 scroll 补偿叠加会上下抖
@@ -153,7 +173,9 @@ function ToolGroupRoot({
       }
       {...props}
     >
-      {children}
+      <GroupArrivalContext.Provider value={arrivalGateRef}>
+        {children}
+      </GroupArrivalContext.Provider>
     </Collapsible>
   );
 }

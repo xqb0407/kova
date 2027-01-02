@@ -14,11 +14,7 @@ import {
 } from "node:fs";
 import type { Message } from "@earendil-works/pi-ai";
 import {
-  isAutoContinueText,
-  isCapabilityReminderText,
-  isGoalInternalText,
-  isInternalAgentReportText,
-  isSubagentAlertText,
+  isHiddenInjectedUserText,
   stripImGroupPrompt,
 } from "pi-protocol";
 import { readTranscript } from "../sessions/transcript";
@@ -93,16 +89,8 @@ export function extractSearchText(msg: Message): string {
     const text = stripImGroupPrompt(userText(msg))
       .replace(LIBRARY_CONTEXT_BLOCK_RE, "")
       .trim();
-    // 与 toUiMessage 同款隐藏：注入行不是用户说的话（含能力收尾提醒哨兵）
-    if (
-      !text.trim() ||
-      isAutoContinueText(text) ||
-      isGoalInternalText(text) ||
-      isCapabilityReminderText(text) ||
-      isInternalAgentReportText(text) ||
-      isSubagentAlertText(text)
-    )
-      return "";
+    // 与 toUiMessage 同款隐藏：注入行不是用户说的话（判定走契约层统一门禁）
+    if (!text.trim() || isHiddenInjectedUserText(text)) return "";
     return text.slice(0, MAX_SEARCH_TEXT);
   }
   if (msg.role === "assistant") {

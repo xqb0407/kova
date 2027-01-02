@@ -781,12 +781,16 @@ describe("DesktopPiClient 事件路由", () => {
 
     await client.sendMessage("s1", { content: "hi" });
     const requestId = String((promptArgs as { requestId: string }).requestId);
-    // agent_end 先把 inflight 收口掉；随后的 finish 帧不会再通知
+    // agent_end 先把 inflight 收口掉；随后的 finish 帧不会再重复通知
     feed([threadEvent("s1", 10, { type: "agent_end" })]);
     expect(ended).toEqual([requestId]);
 
+    // 但 finish 帧仍必须触发收尾快照刷新（否则快照重建行如验收分隔线不出现）
+    snapshotCalls = 0;
     feed([{ i: null, l: JSON.stringify({ id: requestId, chunk: { type: "finish" } }) }]);
+    await tick();
     expect(ended).toEqual([requestId]);
+    expect(snapshotCalls).toBe(1);
     unsubscribe();
   });
 

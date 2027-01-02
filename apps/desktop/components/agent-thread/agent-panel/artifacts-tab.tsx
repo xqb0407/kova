@@ -5,7 +5,7 @@ import { useAuiState } from "@assistant-ui/react";
 import { PackageIcon } from "lucide-react";
 import { usePanelCwd } from "@/lib/workspace/use-panel-cwd";
 import {
-  PreviewCard,
+  PreviewCardsList,
   useThreadPreviewCards,
 } from "@/components/agent-thread/preview-cards";
 import { TabEmpty } from "./tab-empty";
@@ -31,14 +31,8 @@ export const ArtifactsTab: FC = () => {
   }
   return (
     <div className="h-full overflow-y-auto">
-      <div className="flex flex-col gap-2 p-3">
-        {cards.map((candidate) => (
-          <PreviewCard
-            key={candidate.absPath ?? `url:${candidate.url ?? candidate.title}`}
-            candidate={candidate}
-            cwd={cwd ?? ""}
-          />
-        ))}
+      <div className="p-3">
+        <PreviewCardsList cards={cards} cwd={cwd ?? ""} />
       </div>
     </div>
   );

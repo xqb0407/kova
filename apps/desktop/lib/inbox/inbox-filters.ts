@@ -98,7 +98,12 @@ export function initiatorOf(item: InboxItem): Initiator {
       reason.includes("time budget") ||
       reason.includes("turn limit") ||
       reason.includes("no progress") ||
-      reason.includes("sidecar restarted")
+      reason.includes("no acceptance criteria") ||
+      reason.includes("sidecar restarted") ||
+      reason.includes("context overflow") ||
+      reason.includes("model turn ended") ||
+      reason.includes("goal loop ended") ||
+      reason.includes("goal continuation failed")
     ) {
       return "system";
     }

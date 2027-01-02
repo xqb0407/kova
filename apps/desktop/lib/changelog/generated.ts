@@ -4,6 +4,38 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.3.13",
+    "date": "2027-01-02",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "目标模式独立完成验收：`goal_complete` 接入独立的无工具 verifier，未满足时带 nextAction 续跑，故障与坏 JSON 按 fail-open 显式记录；新增 `goal_verification` 转录行、桌面验收分隔线与验收记录 popover；fork 继承目标快照与验收时间线（运行中降级 paused，待确认态保持停表）",
+          "远程网关监听端口支持随机 / 固定两种模式：默认随机端口，dev 与正式版同时开启不冲突；固定端口（默认 8787）便于记住地址与配置防火墙 / 隧道。运行中改端口会重启网关并自动按新端口重连隧道",
+          "划词注释空正文支持运行中排队 / 并入；并行生图等连续工具调用归回同一工作块，成图收进「生成图片」工具行展开区",
+          "远程访问文档补充监听端口、二维码优先级与隧道回源说明"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Agent 完成纪律强化：系统提示词补收尾纪律（任务未完成不提前交还、不反复询问）与长会话摘要兜底；轮中压缩摘要附续跑指令",
+          "隐藏的系统注入（goal 续跑等）统一门禁：projection / 转录 / 搜索 / ACP / 分叉 / 快照收敛同一判定，不再漏成用户气泡",
+          "产物卡与工具行操作栏按检查点卡重做（默认收起 + 更多操作菜单）；折叠展开不再重播入场动画"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "macOS 站内更新静默失败：交接后不再按固定 1s 强退，改为等 Squirrel 完成取包、解包与签名校验（原生 `update-downloaded`）再退出，超时报错回退网页下载。1.3.9～1.3.12 的 macOS 站内升级均因此失效",
+          "修复注入气泡泄漏成用户消息、检查点卡重复渲染、尾窗分页下乐观消息重复气泡",
+          "修复目标模式边界问题：followUp 僵尸续跑、`goal_clear` 中止在飞轮次、重复循环 / 停滞 / 证据判定，以及 `agent_end` 抢先收口导致 finish 收尾快照不刷新的竞态"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.3.12",
     "date": "2027-01-01",
     "intro": null,
@@ -1043,6 +1075,38 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.3.13",
+    "date": "2027-01-02",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Independent goal completion verification: `goal_complete` now runs a separate tool-less verifier, unsatisfied results come back with a nextAction and continue the run, and failures or malformed JSON are fail-open with an explicit record; new `goal_verification` transcript rows, an acceptance divider in the desktop timeline, and a verification history popover; forks inherit the goal snapshot and verification timeline (running goals degrade to paused, awaiting-confirmation goals keep their clock stopped)",
+          "Remote gateway listen port can be random or fixed: random by default so dev and release builds can run side by side, fixed (8787 by default) to keep a memorable address for firewalls and tunnels. Changing the port while the gateway runs restarts it and reconnects tunnels automatically",
+          "Text annotations with an empty body can queue or steer into a running turn; consecutive tool calls such as parallel image generation are grouped back into one work block, and generated images move into the \"generate image\" tool row's expanded area",
+          "Remote access docs now cover listen ports, QR-code precedence, and tunnel origin relay"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Stronger completion discipline: the system prompt adds wrap-up rules (do not hand back an unfinished task, do not keep asking) plus a long-session summary fallback; mid-turn compaction summaries now carry continue instructions",
+          "Hidden system injections (goal continuation and friends) share one gate: projection / transcripts / search / ACP / forks / snapshots use the same check, so they no longer leak into user bubbles",
+          "Artifact cards and tool-row action bars follow the checkpoint card design (collapsed by default, more-actions menu); folding no longer replays entrance animations"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "macOS in-app update failing silently: after the handoff the app no longer force-quits after a fixed 1s, and instead waits for Squirrel to fetch, unarchive, and verify the package (native `update-downloaded`) before quitting, reporting a timeout instead of quitting blind. This broke all macOS in-app updates from 1.3.9 through 1.3.12",
+          "Fixed injected bubbles leaking into user messages, duplicated checkpoint cards, and duplicated optimistic bubbles under tail-window paging",
+          "Fixed goal-mode edge cases: zombie followUp continuations, `goal_clear` aborting an in-flight turn, repeated-loop / stall / evidence decisions, and a race where `agent_end` closed the run before the finish snapshot refreshed"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.3.12",
     "date": "2027-01-01",

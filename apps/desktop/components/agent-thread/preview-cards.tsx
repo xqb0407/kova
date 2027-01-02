@@ -5,11 +5,24 @@ import { useAuiState, type ThreadMessage } from "@assistant-ui/react";
 import dynamic from "next/dynamic";
 import {
   AppWindowIcon,
+  ChevronRightIcon,
   CopyIcon,
   FileIcon,
   FolderSearchIcon,
   GlobeIcon,
+  SquareArrowOutUpRightIcon,
 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
+import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import { focusPanelTab, openOrFocusFileTab } from "@/lib/panels/panel-tabs";
 import {
   getTurnIndex,
@@ -34,9 +47,10 @@ import { usePanelCwd } from "@/lib/workspace/use-panel-cwd";
 import { fsOpen, fsReveal } from "@/lib/workspace/fs";
 import { statArtifactPaths } from "@/lib/panels/artifact-stats";
 import {
+  collectGeneratedImageCandidates,
   collectPreviewCandidates,
   finalizePreviewCards,
-  PREVIEW_KIND_LABEL,
+  mergePreviewCandidates,
   type PreviewCandidate,
 } from "@/lib/panels/preview-cards";
 import { toast } from "@/components/ui/toast";
@@ -67,12 +81,92 @@ const fileUrl = (cwd: string, path: string): string => {
     : `file://${cwd.replace(/\\/g, "/").replace(/\/$/, "")}/${abs.replace(/^\/+/, "")}`;
 };
 
-export const PreviewCard: FC<{ candidate: PreviewCandidate; cwd: string }> = ({
+/** 行内第二列：文件显示所在目录，网站显示地址 */
+const locationOf = (candidate: PreviewCandidate): string => {
+  if (candidate.kind === "website") return candidate.url ?? "";
+  const path = (candidate.relPath ?? candidate.absPath ?? "").replace(/\\/g, "/");
+  const slash = path.lastIndexOf("/");
+  if (slash < 0) return "";
+  return slash === 0 ? "/" : path.slice(0, slash);
+};
+
+/** 逐行操作：主按钮「打开」+「⋯」菜单（复制路径 / 默认应用 / Finder），
+ *  与检查点卡（checkpoint-card）的文件行同款 ButtonGroup + outline 按钮。 */
+const PreviewCardActions: FC<{ candidate: PreviewCandidate; cwd: string; onOpen: () => void }> = ({
+  candidate,
+  cwd,
+  onOpen,
+}) => {
+  const isWebsite = candidate.kind === "website";
+  const relPath = candidate.relPath ?? null;
+  const absPath = candidate.absPath ?? "";
+  const copyPath = async () => {
+    try {
+      await navigator.clipboard.writeText(isWebsite ? (candidate.url ?? "") : absPath);
+      toast.add({ title: "已复制", type: "success" });
+    } catch {
+      toast.add({ title: "复制失败", type: "warning" });
+    }
+  };
+  return (
+    <ButtonGroup orientation="horizontal" className="h-7 shrink-0">
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="border-border/60 bg-background hover:bg-muted/60 h-7 gap-1.5 border px-3 text-ui"
+        onClick={onOpen}
+        title="打开"
+      >
+        <SquareArrowOutUpRightIcon className="size-4" />
+        打开
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="outline"
+              className="border-border/60 bg-background hover:bg-muted/60 h-7 w-7 px-0 text-ui"
+              aria-label="更多操作"
+              title="更多操作"
+            />
+          }
+        >
+          <ChevronRightIcon className="text-muted-foreground size-3.5 rotate-90" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" sideOffset={4} className="w-52">
+          <DropdownMenuItem onClick={() => void copyPath()}>
+            <CopyIcon className="size-4" />
+            {isWebsite ? "复制链接" : "复制路径"}
+          </DropdownMenuItem>
+          {!isWebsite ? (
+            <>
+              <DropdownMenuItem onClick={() => void fsOpen(cwd, absPath)}>
+                <AppWindowIcon className="size-4" />
+                使用默认应用打开
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => void fsReveal(cwd, relPath ?? absPath)}
+              >
+                <FolderSearchIcon className="size-4" />
+                在 Finder 中显示
+              </DropdownMenuItem>
+            </>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </ButtonGroup>
+  );
+};
+
+/** 展开区的逐文件行：图标 + 文件名 + 目录 + 打开/更多操作（对齐检查点卡） */
+const PreviewCardRow: FC<{ candidate: PreviewCandidate; cwd: string }> = ({
   candidate,
   cwd,
 }) => {
   const label = leafOf(candidate);
-  const kindLabel = PREVIEW_KIND_LABEL[candidate.kind];
   const isWebsite = candidate.kind === "website";
   const isHtml = candidate.kind === "html";
   const isMarkdown = candidate.kind === "markdown";
@@ -80,7 +174,6 @@ export const PreviewCard: FC<{ candidate: PreviewCandidate; cwd: string }> = ({
   const isImage = candidate.kind === "image";
   const relPath = candidate.relPath ?? null;
   const absPath = candidate.absPath ?? "";
-
   const openPreview = () => {
     if (isWebsite && candidate.url) {
       focusPanelTab("browser", { url: candidate.url, title: label });
@@ -93,91 +186,191 @@ export const PreviewCard: FC<{ candidate: PreviewCandidate; cwd: string }> = ({
     }
     window.dispatchEvent(new Event("agent-panel:open"));
   };
-
-  const openSystem = () => {
-    if (isWebsite) return;
-    void fsOpen(cwd, absPath);
-  };
-
-  const copyPath = async () => {
-    try {
-      await navigator.clipboard.writeText(isWebsite ? (candidate.url ?? "") : absPath);
-      toast.add({ title: "已复制", type: "success" });
-    } catch {
-      toast.add({ title: "复制失败", type: "warning" });
-    }
-  };
-
   return (
-    <div data-slot="aui_preview-card" className="group/card relative">
-      <button
-        type="button"
-        onClick={openPreview}
-        className={cn(
-          "border-border/60 bg-card group-hover/card:bg-muted/60 flex h-14 w-full items-center gap-3 rounded-xl border px-3 text-left transition-colors",
+    <div
+      data-slot="aui_preview-card"
+      className="group/row hover:bg-muted/60 flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors"
+    >
+      <span className="grid size-5 shrink-0 place-items-center">
+        {isWebsite || isHtml ? (
+          <GlobeIcon className="text-sky-400 size-4" />
+        ) : (
+          <FileTypeIcon path={label} />
         )}
+      </span>
+      <span
+        className="text-foreground/90 min-w-0 shrink truncate text-sm font-medium"
         title={isWebsite ? candidate.url : absPath}
       >
-        <span className="bg-muted/70 grid size-8 shrink-0 place-items-center rounded-lg">
-          {isWebsite || isHtml ? (
-            <GlobeIcon className="text-muted-foreground size-5" />
-          ) : (
-            <FileTypeIcon path={label} />
-          )}
-        </span>
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="text-foreground min-w-0 truncate text-sm font-medium">
-            {label}
-          </span>
-          <span className="text-muted-foreground min-w-0 truncate text-xs">
-            {kindLabel}
-          </span>
-        </span>
-        {/* 「打开」是主操作：悬停时**不隐藏**，保持可点；操作条从它左侧淡入，
-            两者不重叠（操作条 right 偏移 = 卡片内边距 + 胶囊宽 + 间距） */}
-        <span
-          data-slot="aui_preview-card-open"
-          className="border-border/60 w-14 shrink-0 rounded-lg border py-1 text-center text-xs"
-        >
-          打开
-        </span>
-      </button>
-      <span
-        data-slot="aui_preview-card-actions"
-        className="bg-card/95 shadow-sm absolute right-[4.5rem] top-1/2 flex -translate-y-1/2 items-center gap-1 rounded-md p-0.5 opacity-0 ring-1 ring-border/50 transition-opacity pointer-events-none group-hover/card:pointer-events-auto group-hover/card:opacity-100 group-focus-within/card:pointer-events-auto group-focus-within/card:opacity-100"
-      >
-        <button
-          type="button"
-          className="text-muted-foreground hover:bg-muted hover:text-foreground grid size-6 place-items-center rounded-md"
-          aria-label={isWebsite ? "复制链接" : "复制路径"}
-          title={isWebsite ? "复制链接" : "复制路径"}
-          onClick={() => void copyPath()}
-        >
-          <CopyIcon className="size-3.5" />
-        </button>
-        {!isWebsite ? (
-          <>
-            <button
-              type="button"
-              className="text-muted-foreground hover:bg-muted hover:text-foreground grid size-6 place-items-center rounded-md"
-              aria-label="使用默认应用打开"
-              title="使用默认应用打开"
-              onClick={openSystem}
-            >
-              <AppWindowIcon className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              className="text-muted-foreground hover:bg-muted hover:text-foreground grid size-6 place-items-center rounded-md"
-              aria-label="在 Finder 中显示"
-              title="在 Finder 中显示"
-              onClick={() => void fsReveal(cwd, relPath ?? absPath)}
-            >
-              <FolderSearchIcon className="size-3.5" />
-            </button>
-          </>
-        ) : null}
+        {label}
       </span>
+      <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">
+        {locationOf(candidate)}
+      </span>
+      <span className="ml-1 flex shrink-0 items-center gap-1">
+        <PreviewCardActions candidate={candidate} cwd={cwd} onOpen={openPreview} />
+      </span>
+    </div>
+  );
+};
+
+/** 组头的产物摘要：全是图说「N 张图片」，否则说「N 个产物」+ 类型并集 */
+function previewSummary(cards: readonly PreviewCandidate[]): {
+  label: string;
+  kinds: string;
+} {
+  const allImages = cards.every((c) => c.kind === "image");
+  if (allImages) return { label: `${cards.length} 张图片`, kinds: "" };
+  const kinds = [
+    ...new Set(
+      cards.map((c) => {
+        switch (c.kind) {
+          case "website":
+            return "网站";
+          case "html":
+            return "HTML";
+          case "markdown":
+            return "文档";
+          case "docx":
+            return "DOCX";
+          case "xlsx":
+            return "XLSX";
+          case "pptx":
+            return "PPTX";
+          case "pdf":
+            return "PDF";
+          case "video":
+            return "视频";
+          case "audio":
+            return "音频";
+          case "image":
+            return "图片";
+          default:
+            return "";
+        }
+      }),
+    ),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return { label: `${cards.length} 个产物`, kinds };
+}
+
+/** 平铺列表（产物页签用）：无折叠头，直接一张卡里列出全部行 */
+export const PreviewCardsList: FC<{
+  cards: readonly PreviewCandidate[];
+  cwd: string;
+}> = ({ cards, cwd }) => {
+  if (cards.length === 0) return null;
+  return (
+    <div className="bg-card border-border/60 text-ui rounded-xl border">
+      <div className="flex flex-col gap-0.5 px-1.5 py-1.5">
+        {cards.map((candidate) => (
+          <PreviewCardRow
+            key={candidate.absPath ?? `url:${candidate.url ?? candidate.title}`}
+            candidate={candidate}
+            cwd={cwd}
+          />
+        ))}
+      </div>
+    </div>
+  );
+};
+
+/**
+ * 本轮产物卡（形态对齐检查点卡 checkpoint-card）：
+ * - 单张卡壳，头部整行是折叠开关（chevron + 摘要），默认收起；
+ * - 展开后逐行列出文件（图标 + 名称 + 目录 + 类型 + 打开 + 更多操作）；
+ * - 一次出三四张生图/交付物也只占一行头部，不再把正文区撑长。
+ */
+export const PreviewCardsFold: FC<{
+  cards: readonly PreviewCandidate[];
+  cwd: string;
+  defaultOpen?: boolean;
+}> = ({ cards, cwd, defaultOpen = false }) => {
+  const [open, setOpen] = useState(defaultOpen);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
+  if (cards.length === 0) return null;
+  const summary = previewSummary(cards);
+  return (
+    <div className="text-ui">
+      <div className="bg-card border-border/60 rounded-xl border">
+        <div
+          role="button"
+          tabIndex={0}
+          aria-expanded={open}
+          aria-label={open ? "收起本轮产物" : "展开本轮产物"}
+          className={cn(
+            "flex h-10 cursor-pointer items-center gap-x-2 px-2 transition-colors",
+            "hover:bg-muted/60 active:bg-muted/80 focus-visible:ring-ring/40 focus-visible:ring-2 focus-visible:outline-none",
+            open ? "rounded-t-xl rounded-b-none" : "rounded-xl",
+          )}
+          onClick={() => {
+            if (!allowToggle()) return;
+            setOpen((v) => !v);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              if (allowToggle()) setOpen((v) => !v);
+            }
+          }}
+        >
+          <ChevronRightIcon
+            className={cn(
+              "text-muted-foreground size-3.5 shrink-0 transition-transform",
+              FOLD_EASE,
+              open && "rotate-90",
+            )}
+            style={{ transitionDuration: `${FOLD_ANIMATION_MS}ms` }}
+          />
+          <span className="text-foreground shrink-0 text-sm font-medium">
+            {summary.label}
+          </span>
+          {summary.kinds ? (
+            <span className="text-muted-foreground shrink-0 text-xs">
+              {summary.kinds}
+            </span>
+          ) : null}
+        </div>
+        <Collapsible
+          open={open}
+          style={{
+            ["--animation-duration" as string]: `${FOLD_ANIMATION_MS}ms`,
+          }}
+        >
+          <CollapsibleContent
+            className={cn(
+              "group/pc-content overflow-hidden outline-none",
+              FOLD_EASE,
+              "motion-reduce:animate-none",
+            )}
+          >
+            <div
+              className={cn(
+                FOLD_EASE,
+                "motion-reduce:animate-none",
+                "group-data-open/pc-content:animate-in",
+                "group-data-closed/pc-content:animate-out",
+                "group-data-open/pc-content:fade-in-0",
+                "group-data-closed/pc-content:fade-out-0",
+                "group-data-open/pc-content:animation-duration-(--animation-duration)",
+                "group-data-closed/pc-content:animation-duration-(--animation-duration)",
+              )}
+            >
+              <div className="border-border/60 flex flex-col gap-0.5 border-t px-1.5 py-1.5">
+                {cards.map((candidate) => (
+                  <PreviewCardRow
+                    key={candidate.absPath ?? `url:${candidate.url ?? candidate.title}`}
+                    candidate={candidate}
+                    cwd={cwd}
+                  />
+                ))}
+              </div>
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
+      </div>
     </div>
   );
 };
@@ -228,7 +421,10 @@ export const MessagePreviewCards: FC = () => {
     [parts],
   );
   const candidates = useMemo(() => {
-    if (!cwd || !turnText) return [];
+    if (!cwd) return [];
+    // 生图工具落盘的成图：正文通常不点名路径，按工具产出直接补候选
+    const imageCandidates = collectGeneratedImageCandidates(parts ?? [], cwd);
+    if (!turnText) return mergePreviewCandidates(imageCandidates);
     // 已撤销轮：Markdown/HTML 由归属门禁自动拦下（集合为空），办公/PDF 这类
     // 按引用即可的卡片仍保留——与「撤销只回滚工作区文件」的语义一致。
     const changedPaths = new Set(
@@ -238,12 +434,15 @@ export const MessagePreviewCards: FC = () => {
             .filter((edit) => isPrimaryTurnEdit(edit, cwd))
             .map((edit) => edit.rel),
     );
-    return collectPreviewCandidates(turnText, {
-      cwd,
-      homeDir: null,
-      changedPaths,
-    });
-  }, [cwd, turnText, byTurn, turnIds, entry?.rewound]);
+    return mergePreviewCandidates(
+      imageCandidates,
+      collectPreviewCandidates(turnText, {
+        cwd,
+        homeDir: null,
+        changedPaths,
+      }),
+    );
+  }, [cwd, turnText, parts, byTurn, turnIds, entry?.rewound]);
 
   const [exists, setExists] = useState<ReadonlySet<string> | null>(null);
   const candidatesKey = useMemo(
@@ -285,14 +484,9 @@ export const MessagePreviewCards: FC = () => {
   if (cards.length === 0 || !cwd) return null;
 
   return (
-    <div data-slot="aui_message-preview-cards" className="mt-2 flex flex-col gap-2">
-      {cards.map((candidate) => (
-        <PreviewCard
-          key={candidate.absPath ?? `url:${candidate.url ?? candidate.title}`}
-          candidate={candidate}
-          cwd={cwd}
-        />
-      ))}
+    <div data-slot="aui_message-preview-cards" className="mt-2">
+      {/* 多张默认收成一行（生图批量产出时不再把答案区撑出小半屏） */}
+      <PreviewCardsFold cards={cards} cwd={cwd} />
     </div>
   );
 };
@@ -331,15 +525,22 @@ export function useThreadPreviewCards(
   const turnIds = useMemo(() => checkpointOwnershipTurnIds(entry), [entry]);
   const refreshKey = entry ? checkpointEntryKey(entry) : "none";
   const { byTurn, settled } = useTurnEdits(threadId, cwd, turnIds, refreshKey);
+  const turnParts = useMemo(
+    () => (lastTurn ? getTurnParts(messages, lastTurn.key) : []),
+    [messages, lastTurn],
+  );
   const turnText = useMemo(() => {
     if (!lastTurn || !cwd) return "";
-    return getTurnParts(messages, lastTurn.key)
+    return turnParts
       .filter((part) => part.type === "text")
       .map((part) => (part as { text: string }).text)
       .join("\n\n");
-  }, [messages, lastTurn, cwd]);
+  }, [lastTurn, cwd, turnParts]);
   const candidates = useMemo(() => {
-    if (!cwd || !turnText) return [];
+    if (!cwd) return [];
+    // 生图工具落盘的成图：正文通常不点名路径，按工具产出直接补候选
+    const imageCandidates = collectGeneratedImageCandidates(turnParts, cwd);
+    if (!turnText) return mergePreviewCandidates(imageCandidates);
     const changedPaths = new Set(
       entry?.rewound === true
         ? []
@@ -347,8 +548,11 @@ export function useThreadPreviewCards(
             .filter((edit) => isPrimaryTurnEdit(edit, cwd))
             .map((edit) => edit.rel),
     );
-    return collectPreviewCandidates(turnText, { cwd, homeDir: null, changedPaths });
-  }, [cwd, turnText, byTurn, turnIds, entry?.rewound]);
+    return mergePreviewCandidates(
+      imageCandidates,
+      collectPreviewCandidates(turnText, { cwd, homeDir: null, changedPaths }),
+    );
+  }, [cwd, turnText, turnParts, byTurn, turnIds, entry?.rewound]);
   const [exists, setExists] = useState<ReadonlySet<string> | null>(null);
   const candidatesKey = useMemo(
     () =>

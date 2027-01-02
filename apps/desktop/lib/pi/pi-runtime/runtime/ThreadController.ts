@@ -445,7 +445,10 @@ export const buildPiSendInput = (
   };
 };
 
-const readSteeringIntent = (
+/** 从 append 消息的 runConfig 读取用户声明的车道意图（单一解析点：
+ *  ThreadController 与 usePiRuntime 队列适配器共用）。空正文仅划词注释的
+ *  排队发送靠它在运行中显式声明 followUp（thread.append 无法带 steer 字段）。 */
+export const readSteeringIntent = (
   message: AppendMessage,
 ): "followUp" | "steer" | undefined => {
   const intent = message.runConfig?.custom?.["streamingBehavior"];
@@ -563,35 +566,66 @@ const countUserMessages = (messages: readonly PiAgentMessage[]): number =>
     0,
   );
 
+/** 当前状态里的最大 __seq（无 seq 的窗口/合成行为 null）。回显确认用它做
+ *  更强基线：尾窗分页（tail=48）下快照会滑窗，发送前的老 user 行可能被
+ *  滑出窗口、新回的 echo seq 更大——只数「基线之后第几条 user 行」会把
+ *  echo 错判成第 1 条（≤ baseUserMessages）永远确认不了，乐观镜像滞留成
+ *  气泡下方多出来的那条「用户消息」。 */
+const maxTranscriptSeqOf = (
+  messages: readonly PiAgentMessage[],
+): number | null => {
+  let max: number | null = null;
+  for (const message of messages) {
+    const seq = (message as { __seq?: unknown }).__seq;
+    if (typeof seq === "number" && (max === null || seq > max)) max = seq;
+  }
+  return max;
+};
+
 /** 基线之后新增的 user 行里是否有本条的落盘回显。前缀匹配保留：附件被拒收
  *  时落盘文本会多出说明行（与 reconcile 原口径一致）。纯图/纯文档消息的
  *  文本键为空：纯图回显无文本；纯文档（或被拒收的附件）回显是 sidecar 追加
  *  的「[用户附件：…]」说明行。`[[auto-continue]]` 等系统 user 行用双括号
  *  哨兵，必须排除——它们也占 user 行，但不是本条回显。 */
-const hasNewUserEcho = (
+export const hasNewUserEcho = (
   messages: readonly PiAgentMessage[],
   baseUserMessages: number,
   optimistic: PiAgentMessage,
+  baseMaxSeq: number | null = null,
 ): boolean => {
   const key = userContentKey(optimistic);
   if (key === null) return false;
+  const isEcho = (message: PiAgentMessage): boolean => {
+    if (key.length === 0) {
+      const echoed = (userContentKey(message) ?? "").trimStart();
+      return (
+        echoed === "" ||
+        (echoed.startsWith("[") && !echoed.startsWith("[["))
+      );
+    }
+    const echoed = userContentKey(message);
+    return echoed === key || echoed?.startsWith(key) === true;
+  };
+  // 主判据：seq 越过发送时的最大 seq（窗口滑走也不影响）
+  if (baseMaxSeq !== null) {
+    for (const message of messages) {
+      if (message.role !== "user") continue;
+      const seq = (message as { __seq?: unknown }).__seq;
+      if (typeof seq !== "number" || seq <= baseMaxSeq) continue;
+      if (isEcho(message)) return true;
+    }
+  }
+  // 兼容判据（无 seq 的行/旧快照）：基线之后第几条 user 行。有 seq 基线的
+  // 情况下带 seq 的行已由主判据按上界判定，这里跳过它们——否则基线之前
+  // 同文的旧消息会被误认成本次 echo
   let seen = 0;
   for (const message of messages) {
     if (message.role !== "user") continue;
+    const seq = (message as { __seq?: unknown }).__seq;
+    if (typeof seq === "number" && baseMaxSeq !== null) continue;
     seen += 1;
     if (seen <= baseUserMessages) continue;
-    if (key.length === 0) {
-      const echoed = (userContentKey(message) ?? "").trimStart();
-      if (
-        echoed === "" ||
-        (echoed.startsWith("[") && !echoed.startsWith("[["))
-      ) {
-        return true;
-      }
-      continue;
-    }
-    const echoed = userContentKey(message);
-    if (echoed === key || echoed?.startsWith(key) === true) return true;
+    if (isEcho(message)) return true;
   }
   return false;
 };
@@ -601,6 +635,8 @@ type OptimisticUserMessage = {
   baseMessageCount: number;
   /** 起跑上屏的镜像：发送时状态里的 user 行数（回显确认基线，见 hasNewUserEcho） */
   baseUserMessages?: number;
+  /** 起跑上屏的镜像：发送时窗口内最大 __seq（回显确认的滑窗免疫基线） */
+  baseMaxSeq?: number | null;
   /** 起跑上屏的镜像对应的 prompt reqId（onPromptEnd 兜底清理用）；重发路径
    *  的即时镜像没有 reqId，仍只靠回显确认。 */
   requestId?: string;
@@ -681,6 +717,8 @@ export class PiThreadController implements PiThreadControllerLike {
       revealed: boolean;
       /** 发送时状态里的 user 行数：起跑前快照若已带回回显，据此避免重复上屏 */
       baseUserMessages: number;
+      /** 发送时窗口内最大 __seq：窗口滑走后仍能认出回显行（见 hasNewUserEcho） */
+      baseMaxSeq: number | null;
       /** 本次发送登记的锚点基线：失败清理时只清自己那一条，不误清更新的发送 */
       baselineLastUserId: string | null;
       /** followUp 排队发送：发送时先不 arm，等 start 帧/气泡上屏再 arm——
@@ -1570,6 +1608,7 @@ export class PiThreadController implements PiThreadControllerLike {
       message: optimisticUserMessageFromInput(input, optimisticId),
       revealed: false,
       baseUserMessages: countUserMessages(this.state.messages),
+      baseMaxSeq: maxTranscriptSeqOf(this.state.messages),
       baselineLastUserId,
       queued,
     });
@@ -1605,6 +1644,7 @@ export class PiThreadController implements PiThreadControllerLike {
         this.state.messages,
         pending.baseUserMessages,
         pending.message,
+        pending.baseMaxSeq,
       )
     ) {
       return;
@@ -1613,6 +1653,7 @@ export class PiThreadController implements PiThreadControllerLike {
       message: pending.message,
       baseMessageCount: this.state.messages.length,
       baseUserMessages: pending.baseUserMessages,
+      baseMaxSeq: pending.baseMaxSeq,
       requestId,
     });
     this.recomputeProjectedMessagesAndNotify();
@@ -2145,14 +2186,16 @@ export class PiThreadController implements PiThreadControllerLike {
 
     const remaining: OptimisticUserMessage[] = [];
     for (const entry of this.optimisticUserMessages) {
-      // 起跑上屏的镜像按「发送时的 user 行数」确认（快照可替换数组，下标不可靠）；
-      // 重发路径的即时镜像沿用原来的下标下界
+      // 起跑上屏的镜像按「发送时的 user 行数 / 最大 seq」确认（快照可替换
+      // 数组、尾窗可滑动，下标与窗口计数都不可靠）；重发路径的即时镜像沿用
+      // 原来的下标下界
       const confirmed =
         entry.baseUserMessages !== undefined
           ? hasNewUserEcho(
               this.state.messages,
               entry.baseUserMessages,
               entry.message,
+              entry.baseMaxSeq ?? null,
             )
           : (() => {
               const key = userContentKey(entry.message);

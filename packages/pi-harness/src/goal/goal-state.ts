@@ -133,6 +133,40 @@ export const MAX_GOAL_PROGRESS_ENTRIES = 12;
 export const MAX_PROGRESS_SUMMARY_CHARS = 240;
 export const MAX_PROGRESS_FILES = 8;
 
+/* ---------------------------- 完成验收（verifier） ---------------------------- */
+
+/**
+ * 一次独立完成验收的结果。
+ *
+ * - passed：模型调用 goal_complete 后，独立 verifier 判定全部要求已满足，目标转 complete
+ * - notSatisfied：verifier 明确判定未完成；goal 保持 active，把 reason/nextAction
+ *   回给模型继续干（不是终态）
+ * - failedOpen：verifier 自身故障/坏 JSON/超时——保留现有证据门槛结果，按通过处理，
+ *   但必须留下痕迹（reason 说明故障原因），UI 显示「验收器异常」
+ * - cancelled：验收被用户 Stop/取消——绝不算通过
+ */
+export type GoalVerificationStatus = "passed" | "notSatisfied" | "failedOpen" | "cancelled";
+
+export type GoalCompletionVerification = {
+  id: string;
+  /** 第几次验收（1 起；每次 goal_complete 尝试生成一条，verifier 生命周期计数） */
+  iteration: number;
+  at: number;
+  status: GoalVerificationStatus;
+  passed: boolean;
+  reason: string;
+  nextAction?: string;
+  /** 执行本次验收的模型（provider/modelId），便于排障与 UI 展示 */
+  verifierModel?: string;
+  /** 本次 verifier 模型调用消耗的 token（主模型用量另算） */
+  tokensUsed?: number;
+  /** 触发验收的 assistant 消息转录 seq（时间线分隔线锚点） */
+  anchorSeq?: number;
+};
+
+/** 验证记录上限：与进度台账同量级，防长目标把它撑大 */
+export const MAX_GOAL_VERIFICATIONS = 12;
+
 /**
  * 验收标准契约的四态。
  *
@@ -266,6 +300,14 @@ export type Goal = {
   startedSeq?: number;
   /** 最近若干轮的进度摘要（最多 MAX_GOAL_PROGRESS_ENTRIES 条） */
   progress: GoalTurnSummary[];
+  /** 最近若干次完成验收记录（最多 MAX_GOAL_VERIFICATIONS 条） */
+  verifications: GoalCompletionVerification[];
+  /**
+   * 上一次验收之后契约（目标原文/验收标准）被用户改过：旧验收的 notSatisfied
+   * 原因/nextAction 已不对应当前契约，不再注入续跑提示或下一轮 verifier 提示；
+   * 记录本身仍保留给 UI 历史展示。下一次验收提交时清掉。
+   */
+  contractChangedSinceVerification?: boolean;
   /** paused / blocked 的说明，进 composer 常驻条 */
   pauseReason?: string;
   /** complete 时模型的完成说明 */
@@ -330,6 +372,10 @@ export const DEFAULT_MAX_DURATION_SECONDS = 2 * 60 * 60;
 /** 用户可填的时长区间（分钟；0 单独表示不限） */
 export const GOAL_DURATION_MIN_MINUTES = 1;
 export const GOAL_DURATION_MAX_MINUTES = 24 * 60;
+
+/** 分叉时源目标仍在 active：子会话降级 paused 的停因（不用「重启」文案） */
+export const FORK_GOAL_PAUSE_REASON =
+  "session forked while the goal was running";
 
 /** 从目标盘面 + 全局常量组装一次判定用的安全阀参数 */
 export function limitsFor(
@@ -495,6 +541,7 @@ export function createGoal(
     activeRunStartedAtMs: now,
     ...(options.startedSeq !== undefined ? { startedSeq: options.startedSeq } : {}),
     progress: [],
+    verifications: [],
   };
 }
 
@@ -552,6 +599,7 @@ export function proposeCriteria(goal: Goal, raw: unknown): Goal | undefined {
   return {
     ...goal,
     acceptance: { status: "proposed", items, ...(feedback ? { feedback } : {}) },
+    ...(goal.verifications?.length ? { contractChangedSinceVerification: true } : {}),
     updatedAt: Date.now(),
   };
 }
@@ -570,6 +618,7 @@ export function confirmCriteria(
       confirmedAt: Date.now(),
       confirmedBy,
     },
+    ...(goal.verifications?.length ? { contractChangedSinceVerification: true } : {}),
     updatedAt: Date.now(),
   };
 }
@@ -604,6 +653,7 @@ export function replaceCriteria(goal: Goal, raw: unknown): Goal | undefined {
       confirmedBy: "user",
     },
     evidencePolicy: "refs",
+    ...(goal.verifications?.length ? { contractChangedSinceVerification: true } : {}),
     updatedAt: Date.now(),
   };
 }
@@ -620,6 +670,7 @@ export function rejectCriteria(goal: Goal, feedback: string | undefined): Goal |
     acceptance: { status: "pending", ...(trimmed ? { feedback: trimmed } : {}) },
     // 驳回后重新计时：用户明确表了态，不该把上一轮的协商计数继续算在模型头上
     negotiationTurns: 0,
+    ...(goal.verifications?.length ? { contractChangedSinceVerification: true } : {}),
     updatedAt: Date.now(),
   };
 }
@@ -633,7 +684,12 @@ export function rejectCriteria(goal: Goal, feedback: string | undefined): Goal |
 export function skipCriteria(goal: Goal): Goal | undefined {
   if (goal.status === "complete") return undefined;
   if (goal.acceptance?.status === "confirmed") return undefined;
-  return { ...goal, acceptance: { status: "skipped" }, updatedAt: Date.now() };
+  return {
+    ...goal,
+    acceptance: { status: "skipped" },
+    ...(goal.verifications?.length ? { contractChangedSinceVerification: true } : {}),
+    updatedAt: Date.now(),
+  };
 }
 
 /**
@@ -674,6 +730,7 @@ export function setObjective(goal: Goal, raw: string): Goal | undefined {
             "propose a fresh list for the new objective. Do not resubmit the old one.",
         }
       : goal.acceptance,
+    ...(goal.verifications?.length ? { contractChangedSinceVerification: true } : {}),
     updatedAt: Date.now(),
   };
 }
@@ -920,6 +977,99 @@ export function appendGoalProgress(goal: Goal, summary: GoalTurnSummary): Goal {
   };
 }
 
+/** 追加一条验收记录并保留最近 MAX_GOAL_VERIFICATIONS 条 */
+export function appendGoalVerification(
+  goal: Goal,
+  record: GoalCompletionVerification,
+): Goal {
+  const verifications = [...(goal.verifications ?? []), record];
+  const next: Goal = {
+    ...goal,
+    verifications:
+      verifications.length > MAX_GOAL_VERIFICATIONS
+        ? verifications.slice(-MAX_GOAL_VERIFICATIONS)
+        : verifications,
+    updatedAt: Date.now(),
+  };
+  delete next.contractChangedSinceVerification;
+  return next;
+}
+
+/** 下一次验收的序号（1 起；只由 verifier 生命周期推进，普通 turn/续跑不涨号） */
+export function nextGoalVerificationIteration(
+  goal: Pick<Goal, "verifications">,
+): number {
+  const max = (goal.verifications ?? []).reduce(
+    (highest, entry) => Math.max(highest, entry.iteration),
+    0,
+  );
+  return max + 1;
+}
+
+/** 最近一次验收记录（无则 undefined） */
+export function lastGoalVerification(
+  goal: Pick<Goal, "verifications">,
+): GoalCompletionVerification | undefined {
+  return goal.verifications?.at(-1);
+}
+
+/** 回放验收记录：逐条收窄，丢弃畸形项，最多保留上限条数 */
+function normalizeVerifications(raw: unknown): GoalCompletionVerification[] {
+  if (!Array.isArray(raw)) return [];
+  const out: GoalCompletionVerification[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const e = entry as Partial<GoalCompletionVerification>;
+    if (typeof e.id !== "string" || !e.id) continue;
+    if (
+      typeof e.iteration !== "number" ||
+      !Number.isSafeInteger(e.iteration) ||
+      e.iteration < 1
+    ) {
+      continue;
+    }
+    if (
+      e.status !== "passed" &&
+      e.status !== "notSatisfied" &&
+      e.status !== "failedOpen" &&
+      e.status !== "cancelled"
+    ) {
+      continue;
+    }
+    if (typeof e.passed !== "boolean") continue;
+    if (typeof e.at !== "number" || !Number.isFinite(e.at)) continue;
+    const reason = typeof e.reason === "string" ? e.reason.slice(0, MAX_GOAL_SUMMARY_LENGTH) : "";
+    out.push({
+      id: e.id,
+      iteration: e.iteration,
+      at: e.at,
+      status: e.status,
+      passed: e.passed,
+      reason,
+      ...(typeof e.nextAction === "string" && e.nextAction.trim()
+        ? { nextAction: e.nextAction.slice(0, MAX_GOAL_SUMMARY_LENGTH) }
+        : {}),
+      ...(typeof e.verifierModel === "string" && e.verifierModel
+        ? { verifierModel: e.verifierModel }
+        : {}),
+      ...(typeof e.tokensUsed === "number" &&
+      Number.isFinite(e.tokensUsed) &&
+      e.tokensUsed >= 0
+        ? { tokensUsed: Math.floor(e.tokensUsed) }
+        : {}),
+      ...(typeof e.anchorSeq === "number" &&
+      Number.isSafeInteger(e.anchorSeq) &&
+      e.anchorSeq >= 0
+        ? { anchorSeq: e.anchorSeq }
+        : {}),
+    });
+  }
+  // 截断发生在数组前部时保留最近的记录（与 appendGoalVerification 的滑窗同向）
+  return out.length > MAX_GOAL_VERIFICATIONS
+    ? out.slice(-MAX_GOAL_VERIFICATIONS)
+    : out;
+}
+
 /**
  * 推进停滞计数：本轮调过工具 = 一定在推进，直接清零；
  * 否则只有输出指纹与上轮**完全相同**才算又一轮原地打转。
@@ -940,7 +1090,22 @@ export function nextStallState(
     return { stallTurns: 0, lastOutputFingerprint: goal.lastOutputFingerprint };
   }
   const fingerprint = fingerprintAssistantOutput(visibleAssistantText(message));
-  if (!fingerprint) return { stallTurns: 0 };
+  if (!fingerprint) {
+    // 只有目标工具调用、没有文字输出的轮次（被拒的 goal_complete / goal_blocked
+    // 最常见：模型常常只发 toolCall，不带任何 text）不能借「无文字」把停滞计数
+    // 洗成 0——那正是 substantiveToolCallsOnly 要抓的原地打转：模型反复用错
+    // goal_id/交残缺 results，一直空转到撞轮次上限（默认 300 轮）。
+    // 纯空输出（既没工具也没文字）保持旧语义：清零，不参与停滞判定。
+    if (opts.substantiveToolCallsOnly && hasToolCall(message)) {
+      return {
+        stallTurns: goal.stallTurns + 1,
+        ...(goal.lastOutputFingerprint !== undefined
+          ? { lastOutputFingerprint: goal.lastOutputFingerprint }
+          : {}),
+      };
+    }
+    return { stallTurns: 0 };
+  }
   const same = fingerprint === goal.lastOutputFingerprint;
   return {
     stallTurns: same ? goal.stallTurns + 1 : 1,
@@ -986,15 +1151,25 @@ export function formatGoalStatus(
   limits: GoalLimits = limitsFor(goal),
   now: number = Date.now(),
 ): string {
+  // 已跑满轮次上限时不能再写 turnCount + 1（会显示「第 6/5 轮」这种超过分母的
+  // 读数）：停在「已跑 N / 上限 N」上。其余非完成态显示即将开始的那一轮。
+  const atTurnLimit =
+    limits.maxAutoTurns !== null && goal.turnCount >= limits.maxAutoTurns;
+  const shownTurn =
+    goal.status === "complete" || atTurnLimit
+      ? goal.turnCount
+      : goal.turnCount + 1;
   const turnPart =
     limits.maxAutoTurns === null
-      ? `第 ${goal.turnCount + 1} 轮`
-      : `第 ${goal.turnCount + 1}/${limits.maxAutoTurns} 轮`;
+      ? `第 ${shownTurn} 轮`
+      : `第 ${shownTurn}/${limits.maxAutoTurns} 轮`;
   const tokenPart = formatTokenCount(goal.tokensUsed);
   // 协商阶段先于 status 判定：此时目标确实是 active，但循环没在跑（turn_end 看到
   // proposed 就停轮等用户）。按 status 渲染会把「等你确认验收标准」写成
   // 「进行中 · 第 1 轮」——条上说一套、实际干另一套，正是这个条最该避免的
-  if (goal.status !== "complete" && goal.acceptance?.status === "proposed") {
+  // 判据必须是 active：pauseGoalOnModeExit 会把等待确认的 active 目标转成
+  // paused，此时它已不是「待你确认」而是「已暂停」，再报待确认会把条变成谎报
+  if (goal.status === "active" && goal.acceptance?.status === "proposed") {
     return `待你确认验收标准 · ${tokenPart}`;
   }
   const elapsed = elapsedPart(goal, limits, now);
@@ -1142,6 +1317,10 @@ export function normalizeLoadedGoal(raw: unknown, now: number): Goal | undefined
       ? { startedSeq: g.startedSeq }
       : {}),
     progress: normalizeProgress(g.progress),
+    verifications: normalizeVerifications(g.verifications),
+    ...(g.contractChangedSinceVerification === true
+      ? { contractChangedSinceVerification: true }
+      : {}),
     ...(fingerprint ? { lastOutputFingerprint: fingerprint } : {}),
     stallTurns: counter(g.stallTurns),
     ...(typeof g.pauseReason === "string" ? { pauseReason: g.pauseReason } : {}),

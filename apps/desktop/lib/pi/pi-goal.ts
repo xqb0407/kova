@@ -7,6 +7,8 @@ import {
   piStoreKeyForThread,
   refreshSessionPrefs,
 } from "@/lib/pi/pi-thread-adapter";
+import { fetchPlanningState } from "@/lib/pi/pi-session-mode";
+import { forgetGoalLimitOverrides } from "@/lib/pi/pi-goal-limit-draft";
 import type { GoalState } from "pi-protocol";
 
 /**
@@ -63,6 +65,21 @@ export type GoalCompletionAuditRow = {
   manualOnly?: boolean;
 };
 
+export type GoalVerificationStatus = "passed" | "notSatisfied" | "failedOpen" | "cancelled";
+
+export type GoalVerification = {
+  id: string;
+  iteration: number;
+  at: number;
+  status: GoalVerificationStatus;
+  passed: boolean;
+  reason: string;
+  nextAction?: string;
+  verifierModel?: string;
+  tokensUsed?: number;
+  anchorSeq?: number;
+};
+
 export type GoalSnapshot = {
   id: string;
   objective: string;
@@ -82,6 +99,7 @@ export type GoalSnapshot = {
   acceptanceMode: GoalAcceptanceMode;
   evidencePolicy: GoalEvidencePolicy;
   progress: GoalTurnSummary[];
+  verifications: GoalVerification[];
   tokensUsed: number;
   startedAt: number;
   updatedAt: number;
@@ -166,6 +184,55 @@ function normalizeProgress(raw: unknown): GoalTurnSummary[] {
   return out;
 }
 
+function normalizeVerifications(raw: unknown): GoalVerification[] {
+  if (!Array.isArray(raw)) return [];
+  const out: GoalVerification[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const v = entry as Partial<GoalVerification>;
+    if (typeof v.id !== "string" || !v.id) continue;
+    if (typeof v.iteration !== "number" || !Number.isInteger(v.iteration) || v.iteration < 1)
+      continue;
+    if (
+      v.status !== "passed" &&
+      v.status !== "notSatisfied" &&
+      v.status !== "failedOpen" &&
+      v.status !== "cancelled"
+    ) {
+      continue;
+    }
+    if (
+      typeof v.passed !== "boolean" ||
+      typeof v.at !== "number" ||
+      !Number.isFinite(v.at) ||
+      typeof v.reason !== "string"
+    )
+      continue;
+    out.push({
+      id: v.id,
+      iteration: v.iteration,
+      at: v.at,
+      status: v.status,
+      passed: v.passed,
+      reason: v.reason,
+      ...(typeof v.nextAction === "string" && v.nextAction ? { nextAction: v.nextAction } : {}),
+      ...(typeof v.verifierModel === "string" && v.verifierModel
+        ? { verifierModel: v.verifierModel }
+        : {}),
+      ...(typeof v.tokensUsed === "number" &&
+      Number.isFinite(v.tokensUsed) &&
+      v.tokensUsed >= 0
+        ? { tokensUsed: v.tokensUsed }
+        : {}),
+      ...(typeof v.anchorSeq === "number" && v.anchorSeq >= 0
+        ? { anchorSeq: v.anchorSeq }
+        : {}),
+    });
+  }
+  // 服务端最多保留 12 条；旧/异常载荷也按同口径只信最近若干条
+  return out.length > 12 ? out.slice(-12) : out;
+}
+
 function normalizeCompletionAudit(raw: unknown): GoalCompletionAuditRow[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const rows: GoalCompletionAuditRow[] = [];
@@ -235,6 +302,7 @@ function normalizeGoal(raw: unknown): GoalSnapshot | null {
         : "auto",
     evidencePolicy: g.evidencePolicy === "refs" ? "refs" : "legacy",
     progress: normalizeProgress(g.progress),
+    verifications: normalizeVerifications(g.verifications),
     tokensUsed: typeof g.tokensUsed === "number" ? g.tokensUsed : 0,
     startedAt: typeof g.startedAt === "number" ? g.startedAt : 0,
     updatedAt: typeof g.updatedAt === "number" ? g.updatedAt : 0,
@@ -366,9 +434,13 @@ export function setGoalLimitNow(
     typeof update === "number" || update === null
       ? { maxAutoTurns: update }
       : update;
-  return requestGoal(threadId, { type: "goal_set_limit", ...payload }).then(() =>
-    refreshSessionPrefs(),
-  );
+  return requestGoal(threadId, { type: "goal_set_limit", ...payload })
+    .then(() => refreshSessionPrefs())
+    .then(() => {
+      // sidecar 已把新上限写回会话偏好；丢掉本次运行里的旧显式覆盖，否则下一条
+      // 目标还会按覆盖层里的旧值创建，把刚改的上限悄悄盖回去
+      forgetGoalLimitOverrides(threadId);
+    });
 }
 
 /** 已用活跃时长（秒）；active 时把当前窗口算进去 */
@@ -378,6 +450,68 @@ export function goalElapsedSeconds(goal: GoalSnapshot, now = Date.now()): number
     return settled;
   }
   return settled + Math.max(0, Math.floor((now - goal.activeRunStartedAtMs) / 1000));
+}
+
+/**
+ * 顶部轮次读数：当前/即将开始的那一轮。
+ * 已完成目标显示实际跑过的轮数；已跑满上限时不能再写 turnCount + 1
+ * （会出现「第 6/5 轮」这种超过分母的读数），停在 turnCount 上。
+ */
+export function shownGoalTurn(goal: GoalSnapshot): number {
+  if (goal.status === "complete") return goal.turnCount;
+  if (goal.maxAutoTurns !== null && goal.turnCount >= goal.maxAutoTurns) {
+    return goal.turnCount;
+  }
+  return goal.turnCount + 1;
+}
+
+/**
+ * 改完轮次上限后是否应该自动「提高上限并继续」。
+ * 只有确实把上限调大（或不限）才续跑；调成更小/相同值还自动恢复会把轮次
+ * 清零重来，变成「我明明把上限调小，它却又跑起来了」。
+ */
+export function canAutoResumeAfterTurnLimitChange(
+  goal: GoalSnapshot,
+  value: number | null,
+): boolean {
+  if (goal.status !== "paused") return false;
+  if (!(goal.pauseReason ?? "").startsWith("automatic turn limit")) return false;
+  if (value === null) return true;
+  return value > goal.turnCount;
+}
+
+/** 与 sidecar MAX_GOAL_OBJECTIVE_LENGTH 同值：原文编辑器超长直接截断，别让用户
+ *  粘贴 5000 字后再吃一次服务端拒绝 */
+export const MAX_GOAL_OBJECTIVE_LENGTH = 4_000;
+
+/**
+ * 暂停中的目标是否被时长预算卡死（maxDuration 存在且已用 >= 上限）。
+ * 这种状态点「继续」只会被 prepareGoalForContinuation 当场再暂停一次——
+ * UI 应隐藏「继续」，让用户先改时长上限（TimeReadout 会自动恢复）。
+ */
+export function isGoalBlockedByTimeBudget(
+  goal: GoalSnapshot,
+  now = Date.now(),
+): boolean {
+  if (goal.status !== "paused") return false;
+  if (!(goal.pauseReason ?? "").startsWith("time budget reached")) return false;
+  if (goal.maxDurationSeconds === null) return false;
+  return goalElapsedSeconds(goal, now) >= goal.maxDurationSeconds;
+}
+
+/**
+ * 改完时长上限后是否应该自动继续：只有新上限确实高于已用时长（或不限）才恢复；
+ * 改成仍低于已用值的上限还恢复，目标会立刻再次撞上限暂停。
+ */
+export function canAutoResumeAfterDurationChange(
+  goal: GoalSnapshot,
+  minutes: number,
+  now = Date.now(),
+): boolean {
+  if (goal.status !== "paused") return false;
+  if (!(goal.pauseReason ?? "").startsWith("time budget reached")) return false;
+  if (minutes === 0) return true;
+  return minutes * 60 > goalElapsedSeconds(goal, now);
 }
 
 /**
@@ -397,6 +531,7 @@ export function formatGoalPauseReason(reason: string | undefined): string | null
   if (reason.startsWith("user message queued")) return "你有消息在排队，目标已让位";
   if (reason.startsWith("user left goal mode")) return "你切出了目标模式";
   if (reason.startsWith("sidecar restarted")) return "重启时目标还在跑，已停下等你确认";
+  if (reason.startsWith("session forked")) return "从运行中的目标分叉，已暂停";
   // 用户自己按 Stop 与真正的 provider 错误要分开：前者不是“异常中止”
   if (reason.startsWith("model turn ended with aborted"))
     return "你停止了这一轮，目标已暂停";
@@ -452,7 +587,12 @@ export function confirmGoalCriteriaNow(
       ...(approvalLevel ? { approvalLevel } : {}),
     },
     sessionId,
-  ).then(() => (approvalLevel ? refreshSessionPrefs() : undefined));
+  ).then(async () => {
+    if (!approvalLevel) return;
+    // 权限档和确认是同一个请求改的，但 goal_state 回包不带模式快照：不刷新的话
+    // 底栏权限选择器要等到下一轮 planningState 才更新（期间还显示旧的「主动询问」）
+    await Promise.allSettled([refreshSessionPrefs(), fetchPlanningState(threadId)]);
+  });
 }
 
 /** 驳回并带上意见——模型下一轮协商据此重提，不带意见等于让它猜 */

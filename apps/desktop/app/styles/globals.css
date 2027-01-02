@@ -1380,13 +1380,11 @@ html.dark[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="page
 }
 
 /* 新步骤入场：从 4px 下方、4px 模糊里浮起（参考实现 380ms、延迟 60ms）。
-   只在 live 组里生效——打开一条历史消息时不播，回看不会整块闪一遍。
-
-   注意 data-live 的语义必须是「这一组还在长」，且在一组里保持稳定：选择器命
-   中的是组内**全部**行，属性一旦 false→true 翻转，已经就位的行也会一起重播
-   入场动画（整块由虚到实闪一下）。此前它按「组内还有没有 running 成员」逐步骤
-   翻，两步之间（上一个工具跑完、下一个还没落盘）就归零、下一步又翻回来——
-   每走一步整块闪一次（2026-12 反馈）。 */
+   只在「组已经展开、随后新追加的行」上生效（data-arrive 由
+   assistant-ui/elements/group-arrival.ts 在行挂载时判定）：折叠组收起会卸载
+   内容，展开时整组行重挂——若按 data-live 命中，展开瞬间整组都会从模糊里
+   再播一遍（2026-12 反馈「展开像从模糊到清晰」），所以不再用 data-live
+   选择器；打开一条历史消息（live=false）自然也不播。 */
 @keyframes step-arrive {
   from {
     opacity: 0;
@@ -1414,8 +1412,8 @@ html.dark[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="page
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .aui-tool-group-root[data-live="true"] .aui-tool-row,
-  .aui-tool-group-root[data-live="true"] .aui-reasoning-root {
+  .aui-tool-row[data-arrive="true"],
+  .aui-reasoning-root[data-arrive="true"] {
     animation: step-arrive 380ms cubic-bezier(0.16, 1, 0.3, 1) 60ms both;
   }
 }

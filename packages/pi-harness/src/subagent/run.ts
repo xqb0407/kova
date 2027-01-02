@@ -556,6 +556,8 @@ export class SubagentRun {
           break;
         }
         this.lengthContinues += 1;
+        // 与主代理同款：followUp 队列只在自然收尾时排空，替换而不是堆积旧续跑
+        this.agent.clearFollowUpQueue?.();
         this.agent.followUp(makeAutoContinueMessage(this.lengthContinues));
         break;
       }

@@ -212,6 +212,24 @@ export interface PiModelChangeMessage {
   __stableId?: string;
 }
 
+/** 本地改动（目标完成验收分隔线）：sidecar 把转录 goal_verification 行按 seq
+ *  重建进快照消息流。验收器独立判定 goal_complete，未通过时目标保持 active
+ *  并由续跑提示带入 nextAction；刷新/重进会话后分隔线由该行重建。 */
+export interface PiGoalVerificationMessage {
+  role: "goalVerification";
+  goalId: string;
+  iteration: number;
+  status: "passed" | "notSatisfied" | "failedOpen" | "cancelled";
+  passed: boolean;
+  reason: string;
+  nextAction?: string;
+  verifierModel?: string;
+  tokensUsed?: number;
+  timestamp: number;
+  /** 本地改动（稳定消息 id）：见 PiUserMessage.__seq */
+  __seq?: number;
+}
+
 export type PiKnownAgentMessage =
   | PiUserMessage
   | PiAssistantMessage
@@ -220,7 +238,8 @@ export type PiKnownAgentMessage =
   | PiCustomMessage
   | PiBranchSummaryMessage
   | PiCompactionSummaryMessage
-  | PiModelChangeMessage;
+  | PiModelChangeMessage
+  | PiGoalVerificationMessage;
 
 /** Forward-compat fallback for augmented/unknown roles. */
 export interface PiUnknownAgentMessage {
