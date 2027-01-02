@@ -18,7 +18,7 @@
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { app, BrowserWindow, net, shell } from "electron";
+import { app, autoUpdater as nativeUpdater, BrowserWindow, net, shell } from "electron";
 import { kvGet, kvSet, kvDelete } from "./store";
 import { emitToWindows } from "./ipc";
 import { logInfo, logWarn } from "./logging";
@@ -31,6 +31,7 @@ import {
   type CancellationLike,
   type DownloadProgress,
 } from "./update-download";
+import { waitForSquirrelHandoff } from "./update-handoff";
 
 const ENDPOINT_KV_KEY = "update.endpoint";
 /** 缓存与节流按渠道分 key：preview / stable 互不覆盖 */
@@ -40,6 +41,12 @@ const SKIPPED_KEY = "update.skippedVersion";
 const AUTO_KEY = "update.autoCheck";
 const DEFAULT_BASE = "https://dl.openkova.site";
 const CHECK_INTERVAL_MS = 12 * 3600 * 1000;
+/**
+ * macOS：Squirrel 取包 + 解包 + 校验 designated requirement 的耗时随包体增长
+ * （262MB 包实测约 2s，慢盘更久）。交接等待给足上限，超时才报错回退；不能按
+ * 固定 1s 强制退出，那会抢在 ShipIt 拉起之前把应用退掉。
+ */
+const SQUIRREL_HANDOFF_TIMEOUT_MS = 120_000;
 
 function nowMs(): number {
   return Date.now();
@@ -604,7 +611,12 @@ async function installInAppUpdate(): Promise<null> {
       } catch {
         /* 收尾兜底，失败不阻断安装 */
       }
-      emitProgress("install", 0, 0, "正在启动安装程序，请按提示完成安装…");
+      emitProgress(
+        "install",
+        0,
+        0,
+        process.platform === "darwin" ? "正在校验更新包…" : "正在启动安装程序，请按提示完成安装…",
+      );
       // 本应用关窗 = 收进托盘；交接前把窗口标记为真退出，避免 Electron
       // CloseAllWindows 被 close 拦截后又把窗口藏回去。
       for (const win of BrowserWindow.getAllWindows()) {
@@ -614,23 +626,34 @@ async function installInAppUpdate(): Promise<null> {
       // 整个替换过程藏起来，用户只能等应用自己重启，不知道装到哪一步。
       // --updated 会跳过许可/目录页，只保留安装进度与完成页；macOS 由
       // Squirrel 处理，该参数不会产生额外 UI。
+      // macOS 的监听要在 quitAndInstall 之前挂好：后者会立刻开始让 Squirrel
+      // 取包，原生事件不能漏接。
+      const handoffWait =
+        process.platform === "darwin"
+          ? waitForSquirrelHandoff(nativeUpdater, app, SQUIRREL_HANDOFF_TIMEOUT_MS)
+          : null;
       autoUpdater.quitAndInstall(false, true);
-      handedOff = true;
-      if (process.platform === "darwin") {
-        // 实测 Squirrel 的 relaunchToInstallUpdate 有时只启动 ShipIt、不触发
-        // terminate：应用一直存活，ShipIt 空等，界面卡在「正在启动安装程序」。
-        // 交接后主动走一次应用退出链路（before-quit 收尾 → app.exit）；再留
-        // 兜底强退，避免收尾卡住时 ShipIt 永远等不到进程结束。
+      if (handoffWait) {
+        // macOS 的 quitAndInstall 只是把本地代理地址递给 Squirrel：取包、解包、
+        // 校验 designated requirement 都在原生侧，通过后才 emit update-downloaded
+        // 并拉起 ShipIt（见 update-handoff.ts）。必须等交接真正完成再退出；
+        // 以前按固定 1s 强退会抢在校验完成前结束进程，ShipIt 起不来、应用静默
+        // 关闭、更新不生效。超时说明 Squirrel 侧没走通，报错让前端回退网页下载。
+        const handoff = await handoffWait;
+        if (handoff === "timeout") {
+          logWarn("[update] Squirrel handoff timed out; aborting in-app install");
+          throw new Error("更新包校验超时，请重试或使用网页下载");
+        }
+        // 交接已完成（ShipIt 已被拉起）：实测 Squirrel 的 relaunchToInstallUpdate
+        // 有时只启动 ShipIt、不触发 terminate，应用一直存活会让 ShipIt 空等。
+        // 仍留强退兜底，避免 before-quit 收尾卡住时 ShipIt 永远等不到进程结束。
         // Windows 由 NSIS 自己 taskkill，不需要这一步。
         setTimeout(() => {
-          logWarn("[update] Squirrel handoff did not quit the app; quitting explicitly");
-          app.quit();
-        }, 1_000).unref();
-        setTimeout(() => {
-          logWarn("[update] app still alive 12s after update handoff; forcing exit");
+          logWarn("[update] app still alive 12s after Squirrel handoff; forcing exit");
           app.exit(0);
         }, 12_000).unref();
       }
+      handedOff = true;
       return null;
     } finally {
       autoUpdater.removeListener("download-progress", onProgress);
